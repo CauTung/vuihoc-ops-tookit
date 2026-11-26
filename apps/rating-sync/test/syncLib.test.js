@@ -1,0 +1,75 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buildGsheetsBatch, buildSyncPlan } from '../src/syncLib.js';
+
+function makeRow(date, id, tb = '') {
+  const r = new Array(12).fill('');
+  r[2] = date;
+  r[3] = id;
+  r[11] = tb;
+  return r;
+}
+
+test('buildSyncPlan detects empty TB rows, filters date range, and preserves row numbers', () => {
+  const sheet = {
+    values: [
+      makeRow('Ngày đánh giá', 'ID', 'TB'), // row 1
+      makeRow('15/11/2026', '946', '4,80'), // row 2 (filled -> skip)
+      makeRow('16/11/2026', '922 + 924 + 926 + 929', ''), // row 3 (pending)
+      makeRow('16/11/2026', '930 + 933 + 943 +  938', '4,60'), // row 4 (filled)
+      makeRow('17/11/2026', '939+ 942 ', ''), // row 5 (pending)
+      makeRow('18/11/2026', '947', ''), // row 6 (outside toIso)
+    ],
+  };
+
+  const plan = buildSyncPlan(sheet, { fromIso: '2026-11-16', toIso: '2026-11-17' });
+  assert.equal(plan.pendingRows.length, 2);
+  assert.equal(plan.pendingRows[0].rowNumber, 3);
+  assert.deepEqual(plan.pendingRows[0].ids, ['922', '924', '926', '929']);
+  assert.equal(plan.pendingRows[1].rowNumber, 5);
+  assert.deepEqual(plan.pendingRows[1].ids, ['939', '942']);
+  assert.deepEqual(plan.dateRange, { minIso: '2026-11-16', maxIso: '2026-11-17' });
+
+  const withOverwrite = buildSyncPlan(sheet, {
+    fromIso: '2026-11-16',
+    toIso: '2026-11-16',
+    overwrite: true,
+  });
+  assert.equal(withOverwrite.pendingRows.length, 2);
+});
+
+test('buildGsheetsBatch generates exact gsheets batch write ops and skips empty data rows', () => {
+  const pendingRows = [
+    { rowNumber: 804, date: '16/11/2026', isoDate: '2026-11-16', ids: ['922', '924', '926', '929'] },
+    { rowNumber: 808, date: '17/11/2026', isoDate: '2026-11-17', ids: ['939', '942'] },
+    { rowNumber: 810, date: '17/11/2026', isoDate: '2026-11-17', ids: ['913', '912', '919', '917'] },
+    { rowNumber: 811, date: '18/11/2026', isoDate: '2026-11-18', ids: ['999'] },
+  ];
+
+  const lessons = {
+    data: {
+      surveyLessons: [
+        { id: 1, classId: 922, ratingAverage: 4.6, lessonStartTime: '2026-11-16 20:15:00' },
+        { id: 2, classId: 924, ratingAverage: 4.5, lessonStartTime: '2026-11-16 20:15:00' },
+        { id: 3, classId: 926, ratingAverage: 4.5, lessonStartTime: '2026-11-16 20:15:00' },
+        { id: 4, classId: 929, ratingAverage: 4.5, lessonStartTime: '2026-11-16 20:15:00' },
+        { id: 5, classId: 939, ratingAverage: 4.7, lessonStartTime: '2026-11-17 19:15:00' },
+        { id: 6, classId: 942, ratingAverage: 4.6, lessonStartTime: '2026-11-17 19:15:00' },
+        { id: 7, classId: 913, ratingAverage: 4.7, lessonStartTime: '2026-11-17 20:15:00' },
+        { id: 8, classId: 912, ratingAverage: 4.6, lessonStartTime: '2026-11-17 20:15:00' },
+        { id: 9, classId: 919, ratingAverage: 4.7, lessonStartTime: '2026-11-17 20:15:00' },
+        { id: 10, classId: 917, ratingAverage: 4.7, lessonStartTime: '2026-11-17 20:15:00' },
+      ],
+    },
+  };
+
+  const { batchOps, report } = buildGsheetsBatch(pendingRows, lessons);
+  assert.deepEqual(batchOps, [
+    { op: 'write', range: 'RAW!L804', data: [[4.525]] },
+    { op: 'write', range: 'RAW!L808', data: [[4.65]] },
+    { op: 'write', range: 'RAW!L810', data: [[4.675]] },
+  ]);
+  assert.equal(report[0].displayComma, '4,53');
+  assert.equal(report[2].displayComma, '4,68');
+  assert.deepEqual(report[3].warnings, ['THIẾU_LỚP: 999', 'KHÔNG_CÓ_DỮ_LIỆU']);
+});

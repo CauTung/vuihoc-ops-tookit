@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Tính TB Rating Nhóm Lớp - Vuihoc",
+  "version": "1.0.0",
+  "description": "Đọc rating buổi học từ survey.vuihoc.vn và tính điểm trung bình theo nhóm lớp.",
+  "permissions": ["activeTab", "scripting"],
+  "host_permissions": [
+    "https://survey.vuihoc.vn/*",
+    "https://survey-api.vuihoc.vn/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Tính TB Rating Nhóm Lớp"
+  }
+}

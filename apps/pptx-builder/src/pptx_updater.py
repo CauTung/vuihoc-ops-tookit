@@ -1,0 +1,831 @@
+"""OOXML (.pptx) question-slide updater preserving template themes, timers, and animations."""
+
+from copy import deepcopy
+import io
+import mimetypes
+import os
+import posixpath
+import re
+import struct
+import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
+
+from html_parser import normalize_question
+
+NS_P = "http://schemas.openxmlformats.org/presentationml/2006/main"
+NS_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+NS_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+NS_P14 = "http://schemas.microsoft.com/office/powerpoint/2010/main"
+NS_A14 = "http://schemas.microsoft.com/office/drawing/2010/main"
+NS_A16 = "http://schemas.microsoft.com/office/drawing/2014/main"
+NS_RELS = "http://schemas.openxmlformats.org/package/2006/relationships"
+NS_CT = "http://schemas.openxmlformats.org/package/2006/content-types"
+
+REL_TYPE_IMAGE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
+REL_TYPE_AUDIO = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/audio"
+REL_TYPE_MEDIA = "http://schemas.microsoft.com/office/2007/relationships/media"
+
+STANDARD_NAMESPACES = {
+    "a": NS_A,
+    "r": NS_R,
+    "p": NS_P,
+    "p14": NS_P14,
+    "a14": NS_A14,
+    "a16": NS_A16,
+    "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
+}
+
+ANSWER_BOX_MEDIA = {"image31.png", "image32.png", "image33.png", "image34.png"}
+CHECKMARK_MEDIA = {"image35.png"}
+
+LAYOUT_4_COMPACT = [
+    (940341, 3486495, 3096036, 1080318),
+    (940341, 4576750, 3096036, 1080318),
+    (4493487, 3486496, 3082862, 1080318),
+    (4493487, 4576750, 3096036, 1080318),
+]
+
+LAYOUT_4_WIDE = [
+    (606568, 3150000, 3695700, 1650000),
+    (606568, 4880000, 3695700, 1650000),
+    (4547378, 3150000, 3680460, 1650000),
+    (4546743, 4880000, 3695700, 1650000),
+]
+
+LAYOUT_3_VERTICAL = [
+    (3056013, 3289275, 3096036, 1080318),
+    (3056013, 4379530, 3096036, 1080318),
+    (3059137, 5512521, 3082862, 1080318),
+]
+
+LAYOUT_2_VERTICAL = [
+    (3056013, 3600000, 3096036, 1180000),
+    (3056013, 4950000, 3096036, 1180000),
+]
+
+
+def _q(ns: str, tag: str) -> str:
+    return f"{{{ns}}}{tag}"
+
+
+def _parse_xml_preserving_ns(xml_bytes: bytes) -> ET.Element:
+    for prefix, uri in STANDARD_NAMESPACES.items():
+        ET.register_namespace(prefix, uri)
+    for event, elem in ET.iterparse(io.BytesIO(xml_bytes), events=("start-ns",)):
+        prefix, uri = elem
+        if prefix:
+            ET.register_namespace(prefix, uri)
+    return ET.fromstring(xml_bytes)
+
+
+def _serialize_xml(root: ET.Element, default_ns: str | None = None) -> bytes:
+    for prefix, uri in STANDARD_NAMESPACES.items():
+        ET.register_namespace(prefix, uri)
+    if default_ns:
+        ET.register_namespace("", default_ns)
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def get_image_size(data: bytes) -> tuple[int, int]:
+    """Read (width, height) from PNG, JPEG, or GIF bytes without mandatory external deps."""
+    # PNG
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24:
+        w, h = struct.unpack(">II", data[16:24])
+        return w, h
+    # GIF
+    if data[:6] in (b"GIF87a", b"GIF89a") and len(data) >= 10:
+        w, h = struct.unpack("<HH", data[6:10])
+        return w, h
+    # JPEG
+    if data[:2] == b"\xff\xd8":
+        i = 2
+        while i + 4 < len(data):
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            marker = data[i + 1]
+            if marker in (0xD8, 0xD9, 0x01) or 0xD0 <= marker <= 0xD7:
+                i += 2
+                continue
+            seg_len = struct.unpack(">H", data[i + 2 : i + 4])[0]
+            if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                h, w = struct.unpack(">HH", data[i + 5 : i + 9])
+                return w, h
+            i += 2 + seg_len
+    return 800, 600
+
+
+def fetch_media(url: str, cache: dict[str, tuple[bytes, str]]) -> tuple[bytes, str]:
+    """Download media bytes (or read local file path) and infer file extension."""
+    if url in cache:
+        return cache[url]
+
+    if os.path.isfile(url):
+        with open(url, "rb") as f:
+            data = f.read()
+        ext = os.path.splitext(url)[1].lstrip(".").lower() or "png"
+    else:
+        req = urllib.request.Request(url, headers={"User-Agent": "vuihoc-ops-toolkit/1.0"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = resp.read()
+            ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip()
+        ext = os.path.splitext(url.split("?")[0])[1].lstrip(".").lower()
+        if not ext and ctype:
+            guessed = mimetypes.guess_extension(ctype) or ""
+            ext = guessed.lstrip(".").lower()
+        if not ext:
+            ext = "png"
+
+    if ext == "jpg":
+        ext = "jpeg"
+    cache[url] = (data, ext)
+    return data, ext
+
+
+def _get_shape_text(elem: ET.Element) -> str:
+    return "".join(t.text or "" for t in elem.findall(f".//{_q(NS_A, 't')}")).strip()
+
+
+def _get_shape_id_name(elem: ET.Element) -> tuple[str | None, str]:
+    nv = elem.find(f".//{_q(NS_P, 'cNvPr')}")
+    if nv is None:
+        return None, ""
+    return nv.attrib.get("id"), nv.attrib.get("name", "")
+
+
+def _get_xfrm(elem: ET.Element) -> tuple[int, int, int, int] | None:
+    xfrm = elem.find(f".//{_q(NS_A, 'xfrm')}")
+    if xfrm is None:
+        return None
+    off = xfrm.find(_q(NS_A, "off"))
+    ext = xfrm.find(_q(NS_A, "ext"))
+    if off is None or ext is None:
+        return None
+    return (
+        int(off.attrib.get("x", 0)),
+        int(off.attrib.get("y", 0)),
+        int(ext.attrib.get("cx", 0)),
+        int(ext.attrib.get("cy", 0)),
+    )
+
+
+def _set_xfrm(elem: ET.Element, x: int, y: int, cx: int, cy: int) -> None:
+    xfrm = elem.find(f".//{_q(NS_A, 'xfrm')}")
+    if xfrm is None:
+        return
+    off = xfrm.find(_q(NS_A, "off"))
+    ext = xfrm.find(_q(NS_A, "ext"))
+    if off is not None:
+        off.attrib["x"] = str(int(x))
+        off.attrib["y"] = str(int(y))
+    if ext is not None:
+        ext.attrib["cx"] = str(int(cx))
+        ext.attrib["cy"] = str(int(cy))
+
+
+def _get_pic_embed_rid(pic: ET.Element) -> str | None:
+    blip = pic.find(f".//{_q(NS_A, 'blip')}")
+    if blip is None:
+        return None
+    return blip.attrib.get(_q(NS_R, "embed"))
+
+
+def _has_audio_ref(pic: ET.Element) -> bool:
+    return (
+        pic.find(f".//{_q(NS_A, 'audioFile')}") is not None
+        or pic.find(f".//{_q(NS_P14, 'media')}") is not None
+    )
+
+
+def _next_shape_id(sp_tree: ET.Element, slide_root: ET.Element | None = None) -> int:
+    max_id = 1
+    for nv in sp_tree.findall(f".//{_q(NS_P, 'cNvPr')}"):
+        try:
+            max_id = max(max_id, int(nv.attrib.get("id", 0)))
+        except ValueError:
+            pass
+    if slide_root is not None:
+        for sp_tgt in slide_root.findall(f".//{_q(NS_P, 'timing')}//{_q(NS_P, 'spTgt')}"):
+            try:
+                max_id = max(max_id, int(sp_tgt.attrib.get("spid", 0)))
+            except ValueError:
+                pass
+    return max_id + 1
+
+
+def _next_rid(rels_root: ET.Element) -> str:
+    max_n = 0
+    for rel in rels_root:
+        rid = rel.attrib.get("Id", "")
+        m = re.fullmatch(r"rId(\d+)", rid)
+        if m:
+            max_n = max(max_n, int(m.group(1)))
+    return f"rId{max_n + 1}"
+
+
+def _add_relationship(rels_root: ET.Element, rel_type: str, target: str) -> str:
+    for rel in rels_root:
+        if rel.attrib.get("Type") == rel_type and rel.attrib.get("Target") == target:
+            return rel.attrib["Id"]
+    rid = _next_rid(rels_root)
+    rel_el = ET.SubElement(rels_root, _q(NS_RELS, "Relationship"))
+    rel_el.attrib["Id"] = rid
+    rel_el.attrib["Type"] = rel_type
+    rel_el.attrib["Target"] = target
+    return rid
+
+
+def _ensure_content_type(ct_root: ET.Element, ext: str) -> None:
+    mime_map = {
+        "png": "image/png",
+        "jpeg": "image/jpeg",
+        "gif": "image/gif",
+        "webp": "image/webp",
+        "mp3": "audio/mpeg",
+        "wav": "audio/x-wav",
+    }
+    ext_low = ext.lower()
+    for el in ct_root:
+        if el.tag.endswith("}Default") and el.attrib.get("Extension", "").lower() == ext_low:
+            return
+    if ext_low in mime_map:
+        d = ET.SubElement(ct_root, _q(NS_CT, "Default"))
+        d.attrib["Extension"] = ext_low
+        d.attrib["ContentType"] = mime_map[ext_low]
+
+
+def _make_textbox(
+    shape_id: int,
+    name: str,
+    x: int,
+    y: int,
+    cx: int,
+    cy: int,
+    paragraphs: list[list[dict]],
+    font_size_pt: int,
+    align: str = "ctr",
+) -> ET.Element:
+    sp = ET.Element(_q(NS_P, "sp"))
+    nvSpPr = ET.SubElement(sp, _q(NS_P, "nvSpPr"))
+    cNvPr = ET.SubElement(nvSpPr, _q(NS_P, "cNvPr"))
+    cNvPr.attrib["id"] = str(shape_id)
+    cNvPr.attrib["name"] = name
+    cNvSpPr = ET.SubElement(nvSpPr, _q(NS_P, "cNvSpPr"))
+    cNvSpPr.attrib["txBox"] = "1"
+    ET.SubElement(nvSpPr, _q(NS_P, "nvPr"))
+
+    spPr = ET.SubElement(sp, _q(NS_P, "spPr"))
+    xfrm = ET.SubElement(spPr, _q(NS_A, "xfrm"))
+    off = ET.SubElement(xfrm, _q(NS_A, "off"))
+    off.attrib["x"] = str(int(x))
+    off.attrib["y"] = str(int(y))
+    ext = ET.SubElement(xfrm, _q(NS_A, "ext"))
+    ext.attrib["cx"] = str(int(cx))
+    ext.attrib["cy"] = str(int(cy))
+    prstGeom = ET.SubElement(spPr, _q(NS_A, "prstGeom"))
+    prstGeom.attrib["prst"] = "rect"
+    ET.SubElement(prstGeom, _q(NS_A, "avLst"))
+    ET.SubElement(spPr, _q(NS_A, "noFill"))
+
+    txBody = ET.SubElement(sp, _q(NS_P, "txBody"))
+    bodyPr = ET.SubElement(txBody, _q(NS_A, "bodyPr"))
+    bodyPr.attrib["wrap"] = "square"
+    bodyPr.attrib["rtlCol"] = "0"
+    bodyPr.attrib["anchor"] = "ctr"
+    ET.SubElement(bodyPr, _q(NS_A, "normAutofit"))
+    ET.SubElement(txBody, _q(NS_A, "lstStyle"))
+
+    sz_hundredths = str(int(font_size_pt * 100))
+    if not paragraphs:
+        paragraphs = [[{"text": "", "bold": False, "italic": False, "underline": False}]]
+
+    for runs in paragraphs:
+        p = ET.SubElement(txBody, _q(NS_A, "p"))
+        pPr = ET.SubElement(p, _q(NS_A, "pPr"))
+        pPr.attrib["algn"] = align
+        for run in runs:
+            r = ET.SubElement(p, _q(NS_A, "r"))
+            rPr = ET.SubElement(r, _q(NS_A, "rPr"))
+            rPr.attrib["lang"] = "vi-VN"
+            rPr.attrib["sz"] = sz_hundredths
+            rPr.attrib["b"] = "1" if run.get("bold") else "0"
+            if run.get("italic"):
+                rPr.attrib["i"] = "1"
+            if run.get("underline"):
+                rPr.attrib["u"] = "sng"
+            rPr.attrib["dirty"] = "0"
+            solidFill = ET.SubElement(rPr, _q(NS_A, "solidFill"))
+            prstClr = ET.SubElement(solidFill, _q(NS_A, "prstClr"))
+            prstClr.attrib["val"] = "black"
+            for font_tag in ("latin", "ea", "cs"):
+                f_el = ET.SubElement(rPr, _q(NS_A, font_tag))
+                f_el.attrib["typeface"] = "Calibri"
+            t = ET.SubElement(r, _q(NS_A, "t"))
+            t.text = run.get("text", "")
+
+    return sp
+
+
+def _make_picture(
+    shape_id: int,
+    name: str,
+    embed_rid: str,
+    x: int,
+    y: int,
+    cx: int,
+    cy: int,
+) -> ET.Element:
+    pic = ET.Element(_q(NS_P, "pic"))
+    nvPicPr = ET.SubElement(pic, _q(NS_P, "nvPicPr"))
+    cNvPr = ET.SubElement(nvPicPr, _q(NS_P, "cNvPr"))
+    cNvPr.attrib["id"] = str(shape_id)
+    cNvPr.attrib["name"] = name
+    cNvPicPr = ET.SubElement(nvPicPr, _q(NS_P, "cNvPicPr"))
+    picLocks = ET.SubElement(cNvPicPr, _q(NS_A, "picLocks"))
+    picLocks.attrib["noChangeAspect"] = "1"
+    ET.SubElement(nvPicPr, _q(NS_P, "nvPr"))
+
+    blipFill = ET.SubElement(pic, _q(NS_P, "blipFill"))
+    blip = ET.SubElement(blipFill, _q(NS_A, "blip"))
+    blip.attrib[_q(NS_R, "embed")] = embed_rid
+    blip.attrib["cstate"] = "print"
+    stretch = ET.SubElement(blipFill, _q(NS_A, "stretch"))
+    ET.SubElement(stretch, _q(NS_A, "fillRect"))
+
+    spPr = ET.SubElement(pic, _q(NS_P, "spPr"))
+    xfrm = ET.SubElement(spPr, _q(NS_A, "xfrm"))
+    off = ET.SubElement(xfrm, _q(NS_A, "off"))
+    off.attrib["x"] = str(int(x))
+    off.attrib["y"] = str(int(y))
+    ext = ET.SubElement(xfrm, _q(NS_A, "ext"))
+    ext.attrib["cx"] = str(int(cx))
+    ext.attrib["cy"] = str(int(cy))
+    prstGeom = ET.SubElement(spPr, _q(NS_A, "prstGeom"))
+    prstGeom.attrib["prst"] = "rect"
+    ET.SubElement(prstGeom, _q(NS_A, "avLst"))
+
+    return pic
+
+
+def _fit_box(img_w: int, img_h: int, box_x: int, box_y: int, box_cx: int, box_cy: int) -> tuple[int, int, int, int]:
+    if img_w <= 0 or img_h <= 0:
+        return box_x, box_y, box_cx, box_cy
+    scale = min(box_cx / img_w, box_cy / img_h)
+    w = int(img_w * scale)
+    h = int(img_h * scale)
+    x = box_x + (box_cx - w) // 2
+    y = box_y + (box_cy - h) // 2
+    return x, y, w, h
+
+
+def _choose_question_font_size(plain_text: str, has_image: bool) -> int:
+    n = len(plain_text)
+    lines = plain_text.count("\n") + 1
+    if has_image:
+        if n <= 60 and lines <= 2:
+            return 28
+        if n <= 140:
+            return 22
+        return 18
+    if n <= 110 and lines <= 3:
+        return 32
+    if n <= 200 and lines <= 4:
+        return 26
+    if n <= 320:
+        return 22
+    return 18
+
+
+def _choose_answer_font_size(plain_text: str) -> int:
+    n = len(plain_text)
+    if n <= 18:
+        return 32
+    if n <= 32:
+        return 26
+    if n <= 55:
+        return 22
+    return 18
+
+
+def _remove_timing_spid(slide_root: ET.Element, spid: str) -> None:
+    timing = slide_root.find(_q(NS_P, "timing"))
+    if timing is None or not spid:
+        return
+
+    def prune(parent: ET.Element) -> None:
+        for child in list(parent):
+            tag_local = child.tag.split("}")[-1]
+            if tag_local in ("audio", "video", "par", "set", "animEffect", "cmd"):
+                tgts = {
+                    el.attrib.get("spid")
+                    for el in child.findall(f".//{_q(NS_P, 'spTgt')}")
+                    if el.attrib.get("spid")
+                }
+                if tgts == {spid}:
+                    parent.remove(child)
+                    continue
+            prune(child)
+            if tag_local == "par":
+                ctn = child.find(_q(NS_P, "cTn"))
+                if ctn is not None:
+                    lst = ctn.find(_q(NS_P, "childTnLst"))
+                    if lst is not None and len(list(lst)) == 0:
+                        parent.remove(child)
+
+    prune(timing)
+
+
+def _find_question_number(slide_root: ET.Element, include_q10: bool) -> int | None:
+    for sp in slide_root.findall(f".//{_q(NS_P, 'cSld')}/{_q(NS_P, 'spTree')}/{_q(NS_P, 'sp')}"):
+        _, sname = _get_shape_id_name(sp)
+        if sname.startswith("Flowchart: Connector"):
+            continue
+        txt = _get_shape_text(sp)
+        m = re.fullmatch(r"Câu\s*(\d+)", txt)
+        if m:
+            num = int(m.group(1))
+            if 1 <= num <= 9 or (include_q10 and num == 10):
+                return num
+        if include_q10 and re.fullmatch(r"Câu\s*hỏi\s*phụ", txt, re.IGNORECASE):
+            return 10
+    return None
+
+
+def _is_preserved_static_pic(name: str, rel_basename: str, pos: tuple[int, int, int, int] | None, has_audio: bool) -> bool:
+    if pos is None:
+        return True
+    x, y, cx, cy = pos
+    if x >= 8500000:
+        return True
+    if cx >= 9000000:
+        return True
+    if "logo" in name.lower() or (y < 700000 and cx < 2500000 and x < 2500000):
+        return True
+    if rel_basename == "image30.png" or (y < 1100000 and cx > 3000000 and cy > 1800000 and not has_audio):
+        return True
+    return False
+
+
+def _choose_answer_layout(answers: list[dict]) -> list[tuple[int, int, int, int]]:
+    count = len(answers)
+    if count <= 2:
+        return LAYOUT_2_VERTICAL[:count]
+    if count == 3:
+        max_len = max((len(a["plain_text"]) for a in answers), default=0)
+        has_img = any(a["image_url"] for a in answers)
+        if has_img:
+            return [
+                (2750000, 3100000, 3700000, 1150000),
+                (2750000, 4320000, 3700000, 1150000),
+                (2750000, 5540000, 3700000, 1150000),
+            ]
+        if max_len > 26:
+            return [
+                (2500000, 3289275, 4200000, 1080318),
+                (2500000, 4379530, 4200000, 1080318),
+                (2500000, 5512521, 4200000, 1080318),
+            ]
+        return LAYOUT_3_VERTICAL
+    max_len = max((len(a["plain_text"]) for a in answers), default=0)
+    has_img = any(a["image_url"] for a in answers)
+    if max_len > 22 or has_img:
+        return LAYOUT_4_WIDE[:count]
+    return LAYOUT_4_COMPACT[:count]
+
+
+def build_presentation(
+    template_path: str,
+    raw_questions: list[dict],
+    output_path: str,
+    include_q10: bool = False,
+) -> dict:
+    """Update question slides 1..9 (optionally 10) in `template_path` and write `output_path`."""
+    questions = [normalize_question(q) for q in raw_questions]
+    max_q = 10 if include_q10 else 9
+
+    with zipfile.ZipFile(template_path, "r") as zin:
+        entries = {name: zin.read(name) for name in zin.namelist()}
+
+    pres_root = _parse_xml_preserving_ns(entries["ppt/presentation.xml"])
+    pres_rels = _parse_xml_preserving_ns(entries["ppt/_rels/presentation.xml.rels"])
+    ct_root = _parse_xml_preserving_ns(entries["[Content_Types].xml"])
+
+    rid_to_slide_target = {
+        rel.attrib["Id"]: "ppt/" + rel.attrib["Target"].lstrip("/")
+        for rel in pres_rels
+    }
+
+    slide_targets = []
+    for sld in pres_root.findall(f".//{_q(NS_P, 'sldIdLst')}/{_q(NS_P, 'sldId')}"):
+        rid = sld.attrib.get(_q(NS_R, "id"))
+        if rid in rid_to_slide_target:
+            slide_targets.append(rid_to_slide_target[rid])
+
+    # Pre-scan for a reusable speaker icon & answer box template across slides
+    template_speaker = None
+    answer_box_media_targets = {}
+    for target in slide_targets:
+        rels_path = target.replace("ppt/slides/", "ppt/slides/_rels/") + ".rels"
+        srels = _parse_xml_preserving_ns(entries[rels_path]) if rels_path in entries else None
+        rmap = {r.attrib["Id"]: r.attrib["Target"] for r in srels} if srels is not None else {}
+        sroot = _parse_xml_preserving_ns(entries[target])
+        sp_tree = sroot.find(f".//{_q(NS_P, 'cSld')}/{_q(NS_P, 'spTree')}")
+        if sp_tree is None:
+            continue
+        for child in list(sp_tree):
+            if not child.tag.endswith("}pic"):
+                continue
+            pos = _get_xfrm(child)
+            er = _get_pic_embed_rid(child)
+            rel_t = rmap.get(er, "")
+            base = posixpath.basename(rel_t)
+            if base in ANSWER_BOX_MEDIA and base not in answer_box_media_targets:
+                answer_box_media_targets[base] = (deepcopy(child), rel_t)
+            if template_speaker is None and _has_audio_ref(child) and pos and pos[0] < 8500000 and pos[1] < 3200000:
+                audio_el = child.find(f".//{_q(NS_A, 'audioFile')}")
+                media_el = child.find(f".//{_q(NS_P14, 'media')}")
+                icon_t = rmap.get(er, "../media/image39.png")
+                template_speaker = (deepcopy(child), icon_t, audio_el is not None, media_el is not None)
+
+    media_cache: dict[str, tuple[bytes, str]] = {}
+    media_counter = 1
+    existing_media = set(entries.keys())
+    report = []
+    updated_q_nums = set()
+
+    def alloc_media_path(prefix: str, ext: str) -> str:
+        nonlocal media_counter
+        while True:
+            cand = f"ppt/media/{prefix}_{media_counter}.{ext}"
+            media_counter += 1
+            if cand not in existing_media:
+                existing_media.add(cand)
+                return cand
+
+    for target in slide_targets:
+        sroot = _parse_xml_preserving_ns(entries[target])
+        qnum = _find_question_number(sroot, include_q10=include_q10)
+        if qnum is None or qnum > max_q or qnum > len(questions):
+            continue
+
+        question = questions[qnum - 1]
+        updated_q_nums.add(qnum)
+
+        rels_path = target.replace("ppt/slides/", "ppt/slides/_rels/") + ".rels"
+        if rels_path in entries:
+            srels = _parse_xml_preserving_ns(entries[rels_path])
+        else:
+            srels = ET.Element(_q(NS_RELS, "Relationships"))
+
+        rmap = {r.attrib["Id"]: r.attrib["Target"] for r in srels}
+        sp_tree = sroot.find(f".//{_q(NS_P, 'cSld')}/{_q(NS_P, 'spTree')}")
+
+        answer_pics = []
+        checkmark_pic = None
+        speaker_pic = None
+        to_remove = []
+
+        for child in list(sp_tree):
+            tag = child.tag.split("}")[-1]
+            if tag in ("nvGrpSpPr", "grpSpPr"):
+                continue
+            sid, sname = _get_shape_id_name(child)
+            pos = _get_xfrm(child)
+
+            if tag == "sp":
+                if sname.startswith("Flowchart: Connector"):
+                    continue
+                if pos and pos[0] >= 8500000:
+                    continue
+                txt = _get_shape_text(child)
+                if re.fullmatch(r"Câu\s*(\d+|hỏi\s*phụ)", txt, re.IGNORECASE):
+                    continue
+                to_remove.append(child)
+            elif tag == "pic":
+                er = _get_pic_embed_rid(child)
+                rel_t = rmap.get(er, "")
+                base = posixpath.basename(rel_t)
+                has_aud = _has_audio_ref(child)
+
+                if has_aud and pos and pos[0] < 8500000 and pos[1] < 3200000:
+                    speaker_pic = (child, sid)
+                    continue
+
+                if base in CHECKMARK_MEDIA or (
+                    pos
+                    and pos[0] < 8500000
+                    and pos[1] >= 2800000
+                    and 400000 <= pos[2] <= 900000
+                    and 400000 <= pos[3] <= 900000
+                ):
+                    checkmark_pic = child
+                    continue
+
+                if base in ANSWER_BOX_MEDIA or (
+                    pos
+                    and pos[0] < 8500000
+                    and pos[1] >= 2800000
+                    and 2400000 <= pos[2] <= 4500000
+                    and 750000 <= pos[3] <= 2200000
+                ):
+                    answer_pics.append((pos[0], pos[1], child, base))
+                    continue
+
+                if _is_preserved_static_pic(sname, base, pos, has_aud):
+                    continue
+                to_remove.append(child)
+
+        for el in to_remove:
+            sp_tree.remove(el)
+
+        # Compute next_id BEFORE removing checkmark_pic so its id is never reused
+        next_id = _next_shape_id(sp_tree, sroot)
+
+        # Remove checkmark temporarily to re-append at the end (top z-order)
+        if checkmark_pic is not None and checkmark_pic in list(sp_tree):
+            sp_tree.remove(checkmark_pic)
+
+        # 1. Question text + optional question image
+        has_q_img = len(question["images"]) > 0
+        q_font = _choose_question_font_size(question["plain_text"], has_q_img)
+        if has_q_img:
+            q_tb = _make_textbox(
+                next_id,
+                f"Question Text Q{qnum}",
+                800000,
+                1120000,
+                7400000,
+                620000,
+                question["paragraphs"],
+                q_font,
+            )
+            next_id += 1
+            sp_tree.append(q_tb)
+
+            img_bytes, img_ext = fetch_media(question["images"][0], media_cache)
+            _ensure_content_type(ct_root, img_ext)
+            media_zip_path = alloc_media_path(f"q{qnum}_img", img_ext)
+            entries[media_zip_path] = img_bytes
+            img_rid = _add_relationship(srels, REL_TYPE_IMAGE, f"../media/{posixpath.basename(media_zip_path)}")
+            iw, ih = get_image_size(img_bytes)
+            ix, iy, icx, icy = _fit_box(iw, ih, 2100000, 1740000, 4800000, 1420000)
+            q_pic = _make_picture(next_id, f"Question Image Q{qnum}", img_rid, ix, iy, icx, icy)
+            next_id += 1
+            sp_tree.append(q_pic)
+        else:
+            q_tb = _make_textbox(
+                next_id,
+                f"Question Text Q{qnum}",
+                760000,
+                1280000,
+                7500000,
+                1650000,
+                question["paragraphs"],
+                q_font,
+            )
+            next_id += 1
+            sp_tree.append(q_tb)
+
+        # 2. Audio handling
+        audio_embedded = False
+        if question["file_audio"]:
+            aud_bytes, aud_ext = fetch_media(question["file_audio"], media_cache)
+            _ensure_content_type(ct_root, aud_ext)
+            aud_zip_path = alloc_media_path(f"q{qnum}_audio", aud_ext)
+            entries[aud_zip_path] = aud_bytes
+            rel_aud_target = f"../media/{posixpath.basename(aud_zip_path)}"
+            aud_rid = _add_relationship(srels, REL_TYPE_AUDIO, rel_aud_target)
+            med_rid = _add_relationship(srels, REL_TYPE_MEDIA, rel_aud_target)
+
+            if speaker_pic is None and template_speaker is not None:
+                cloned_spk, icon_t, _, _ = template_speaker
+                spk_copy = deepcopy(cloned_spk)
+                nv = spk_copy.find(f".//{_q(NS_P, 'cNvPr')}")
+                nv.attrib["id"] = str(next_id)
+                nv.attrib["name"] = f"Audio Q{qnum}"
+                next_id += 1
+                icon_rid = _add_relationship(srels, REL_TYPE_IMAGE, icon_t)
+                spk_copy.find(f".//{_q(NS_A, 'blip')}").attrib[_q(NS_R, "embed")] = icon_rid
+                sp_tree.append(spk_copy)
+                speaker_pic = (spk_copy, nv.attrib["id"])
+
+            if speaker_pic is not None:
+                spk_el, _ = speaker_pic
+                audio_el = spk_el.find(f".//{_q(NS_A, 'audioFile')}")
+                if audio_el is not None:
+                    audio_el.attrib[_q(NS_R, "link")] = aud_rid
+                media_el = spk_el.find(f".//{_q(NS_P14, 'media')}")
+                if media_el is not None:
+                    media_el.attrib[_q(NS_R, "embed")] = med_rid
+                audio_embedded = True
+        elif speaker_pic is not None:
+            spk_el, spk_id = speaker_pic
+            if spk_el in list(sp_tree):
+                sp_tree.remove(spk_el)
+            _remove_timing_spid(sroot, spk_id)
+
+        # 3. Answer boxes (2, 3, or 4 choices; column-first order)
+        answer_pics.sort(key=lambda item: (0 if item[0] < 4000000 else 1, item[1]))
+        answers = question["answers"][:4]
+        layout = _choose_answer_layout(answers)
+        ordered_box_names = ["image31.png", "image32.png", "image33.png", "image34.png"]
+
+        # Remove all existing answer background boxes; we'll re-add exact count cleanly
+        for _, _, pic_el, _ in answer_pics:
+            if pic_el in list(sp_tree):
+                sp_tree.remove(pic_el)
+
+        for idx, ans in enumerate(answers):
+            bx, by, bcx, bcy = layout[idx]
+            preferred_base = ordered_box_names[idx]
+
+            box_pic = None
+            if idx < len(answer_pics):
+                box_pic = answer_pics[idx][2]
+            elif preferred_base in answer_box_media_targets:
+                tmpl_pic, tmpl_rel = answer_box_media_targets[preferred_base]
+                box_pic = deepcopy(tmpl_pic)
+                new_rid = _add_relationship(srels, REL_TYPE_IMAGE, tmpl_rel)
+                box_pic.find(f".//{_q(NS_A, 'blip')}").attrib[_q(NS_R, "embed")] = new_rid
+                nv = box_pic.find(f".//{_q(NS_P, 'cNvPr')}")
+                if nv is not None:
+                    nv.attrib["id"] = str(next_id)
+                    next_id += 1
+            elif answer_pics:
+                box_pic = deepcopy(answer_pics[0][2])
+                nv = box_pic.find(f".//{_q(NS_P, 'cNvPr')}")
+                if nv is not None:
+                    nv.attrib["id"] = str(next_id)
+                    next_id += 1
+
+            if box_pic is not None:
+                _set_xfrm(box_pic, bx, by, bcx, bcy)
+                sp_tree.append(box_pic)
+
+            if ans["image_url"]:
+                a_bytes, a_ext = fetch_media(ans["image_url"], media_cache)
+                _ensure_content_type(ct_root, a_ext)
+                a_zip_path = alloc_media_path(f"q{qnum}_a{idx+1}", a_ext)
+                entries[a_zip_path] = a_bytes
+                a_rid = _add_relationship(srels, REL_TYPE_IMAGE, f"../media/{posixpath.basename(a_zip_path)}")
+                aw, ah = get_image_size(a_bytes)
+                pad_x = int(bcx * 0.14)
+                pad_y = int(bcy * 0.12)
+                ax, ay, acx, acy = _fit_box(aw, ah, bx + pad_x, by + pad_y, bcx - 2 * pad_x, bcy - 2 * pad_y)
+                a_pic = _make_picture(next_id, f"Answer Image Q{qnum}_{idx+1}", a_rid, ax, ay, acx, acy)
+                next_id += 1
+                sp_tree.append(a_pic)
+
+            if ans["plain_text"]:
+                pad_x = int(bcx * 0.14)
+                pad_y = int(bcy * 0.14)
+                a_font = _choose_answer_font_size(ans["plain_text"])
+                a_tb = _make_textbox(
+                    next_id,
+                    f"Answer Text Q{qnum}_{idx+1}",
+                    bx + pad_x,
+                    by + pad_y,
+                    bcx - 2 * pad_x,
+                    bcy - 2 * pad_y,
+                    ans["paragraphs"],
+                    a_font,
+                )
+                next_id += 1
+                sp_tree.append(a_tb)
+
+        if checkmark_pic is not None:
+            sp_tree.append(checkmark_pic)
+
+        entries[target] = _serialize_xml(sroot)
+        entries[rels_path] = _serialize_xml(srels, default_ns=NS_RELS)
+
+        report.append(
+            {
+                "questionNumber": qnum,
+                "slide": target,
+                "answersCount": len(answers),
+                "hasQuestionImage": has_q_img,
+                "answerImagesCount": sum(1 for a in answers if a["image_url"]),
+                "hasAudio": audio_embedded,
+            }
+        )
+
+    entries["[Content_Types].xml"] = _serialize_xml(ct_root, default_ns=NS_CT)
+
+    out_dir = os.path.dirname(os.path.abspath(output_path))
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+        for name, content in entries.items():
+            zout.writestr(name, content)
+
+    expected_nums = set(range(1, min(max_q, len(questions)) + 1))
+    missing_slides = sorted(expected_nums - updated_q_nums)
+
+    return {
+        "outputPath": os.path.abspath(output_path),
+        "updatedSlides": len(report),
+        "missingQuestionSlides": missing_slides,
+        "slides": report,
+    }
