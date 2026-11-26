@@ -1,10 +1,12 @@
 """CLI entrypoint for apps/pptx-builder."""
 
 import argparse
+from datetime import datetime
 import json
 import logging
 from logging.handlers import RotatingFileHandler
 import os
+import subprocess
 import sys
 
 from html_parser import extract_practice_id, extract_questions_list
@@ -24,6 +26,28 @@ def _setup_logger() -> logging.Logger:
         handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
         logger.addHandler(handler)
     return logger
+
+
+def _default_daily_output_path() -> str:
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+    date_str = datetime.now().strftime("%Y-%m-%d")
+    return os.path.join(repo_root, "output", date_str, "ket-qua.pptx")
+
+
+def _reveal_in_file_manager(file_path: str) -> bool:
+    """Open OS file manager selecting `file_path` without failing the build."""
+    abs_path = os.path.abspath(file_path)
+    try:
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer.exe", f"/select,{abs_path}"])
+            return True
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", abs_path])
+            return True
+        subprocess.Popen(["xdg-open", os.path.dirname(abs_path)])
+        return True
+    except Exception:
+        return False
 
 
 def main(argv=None) -> int:
@@ -53,7 +77,11 @@ def main(argv=None) -> int:
     p_build = sub.add_parser("build", help="Cập nhật file .pptx mẫu từ JSON câu hỏi")
     p_build.add_argument("--template", required=True, help="Đường dẫn file .pptx mẫu")
     p_build.add_argument("--questions", required=True, help="Đường dẫn file JSON từ list-question API")
-    p_build.add_argument("--out", required=True, help="Đường dẫn file .pptx kết quả")
+    p_build.add_argument(
+        "--out",
+        default=None,
+        help="Đường dẫn file .pptx kết quả (mặc định: output/<YYYY-MM-DD>/ket-qua.pptx)",
+    )
     p_build.add_argument(
         "--correct-answers",
         default=None,
@@ -63,6 +91,11 @@ def main(argv=None) -> int:
         "--include-q10",
         action="store_true",
         help="Cập nhật luôn Câu 10 / Câu hỏi phụ (mặc định giữ nguyên trong mẫu)",
+    )
+    p_build.add_argument(
+        "--open-folder",
+        action="store_true",
+        help="Mở thư mục chứa file kết quả sau khi tạo xong",
     )
 
     args = parser.parse_args(argv)
@@ -110,11 +143,12 @@ def main(argv=None) -> int:
             return 0
 
         if args.command == "build":
+            out_path = args.out or _default_daily_output_path()
             logger.info(
                 "build start template=%s questions=%s out=%s include_q10=%s has_correct_answers=%s",
                 args.template,
                 args.questions,
-                args.out,
+                out_path,
                 args.include_q10,
                 bool(args.correct_answers),
             )
@@ -124,10 +158,13 @@ def main(argv=None) -> int:
             result = build_presentation(
                 template_path=args.template,
                 raw_questions=raw_questions,
-                output_path=args.out,
+                output_path=out_path,
                 include_q10=args.include_q10,
                 correct_answers=args.correct_answers,
             )
+            result["outputDir"] = os.path.dirname(result["outputPath"])
+            if args.open_folder:
+                result["folderOpened"] = _reveal_in_file_manager(result["outputPath"])
             logger.info(
                 "build done updatedSlides=%s missingSlides=%s integrity=%s slides=%s",
                 result["updatedSlides"],

@@ -231,7 +231,7 @@ class TestPptxUpdater(unittest.TestCase):
             self.assertEqual(res["updatedSlides"], 2)
             self.assertTrue(res["integrity"]["ok"])
             self.assertEqual(res["slides"][0]["questionImagesCount"], 2)
-            self.assertEqual(res["slides"][0]["checkmarkMode"], "waiting_zone")
+            self.assertEqual(res["slides"][0]["checkmarkMode"], "keep_original")
             self.assertIn("CÓ_LATEX", res["slides"][1]["warnings"])
 
             with zipfile.ZipFile(out_path, "r") as zout:
@@ -240,11 +240,17 @@ class TestPptxUpdater(unittest.TestCase):
                 pics1 = sp_tree1.findall(f"{{{NS_P}}}pic")
                 # board (1) + 2 answer boxes + 2 question images + 1 checkmark = 6 pics
                 self.assertEqual(len(pics1), 6)
+                for p_el in pics1:
+                    nv_p = p_el.find(f"{{{NS_P}}}nvPicPr/{{{NS_P}}}cNvPr")
+                    if nv_p is not None and nv_p.attrib.get("name", "").startswith("Question Image"):
+                        p_off = p_el.find(f".//{{{NS_A}}}xfrm/{{{NS_A}}}off")
+                        p_ext = p_el.find(f".//{{{NS_A}}}xfrm/{{{NS_A}}}ext")
+                        self.assertLessEqual(int(p_off.attrib["y"]) + int(p_ext.attrib["cy"]), 909636 + 2179072)
                 last_pic = sp_tree1[-1]
                 self.assertEqual(last_pic.find(f".//{{{NS_P}}}cNvPr").attrib["name"], "Picture 13")
                 chk_off = last_pic.find(f".//{{{NS_A}}}xfrm/{{{NS_A}}}off")
-                self.assertEqual(int(chk_off.attrib["x"]), CHECKMARK_WAITING_POS[0])
-                self.assertEqual(int(chk_off.attrib["y"]), CHECKMARK_WAITING_POS[1])
+                self.assertEqual(int(chk_off.attrib["x"]), 3200000)
+                self.assertEqual(int(chk_off.attrib["y"]), 4800000)
 
                 s2_bytes = zout.read("ppt/slides/slide2.xml")
                 self.assertNotIn(b'spid="29"', s2_bytes)
@@ -304,14 +310,44 @@ class TestPptxUpdater(unittest.TestCase):
             self.assertEqual(prev["templateSlidesTotal"], 3)
             self.assertEqual(prev["plannedUpdates"], 2)
             self.assertEqual(prev["warningsCount"], 1)
-            self.assertEqual(prev["slides"][0]["checkmarkMode"], "waiting_zone")
+            self.assertEqual(prev["slides"][0]["checkmarkMode"], "keep_original")
             self.assertIn("CÓ_LATEX", prev["slides"][0]["warnings"])
             self.assertIn("ANSWER_INDEX_OUT_OF_RANGE", prev["slides"][0]["warnings"])
             self.assertEqual(prev["slides"][1]["checkmarkMode"], "placed:A")
             self.assertIn("| Câu 1 | Slide 1 |", prev["previewTable"])
-            self.assertIn("Để góc chờ (tự kéo)", prev["previewTable"])
+            self.assertIn("Giữ vị trí mẫu", prev["previewTable"])
             self.assertIn("Đánh sẵn vào A", prev["previewTable"])
             self.assertIn("Có công thức toán", prev["previewTable"])
+
+    def test_shrinks_question_font_when_wrapped_lines_exceed_board(self):
+        with tempfile.TemporaryDirectory() as td:
+            tpl_path = os.path.join(td, "tpl.pptx")
+            out_path = os.path.join(td, "out.pptx")
+            build_synthetic_template(tpl_path)
+
+            questions = [
+                {
+                    "id": 7,
+                    "raw_content": (
+                        "<p><strong>Đại từ in đậm trong đoạn văn sau thay thế cho từ ngữ nào?</strong></p>"
+                        "<p>Lan rất thích đọc truyện cổ tích. Mai cũng <strong>vậy</strong>.</p>"
+                    ),
+                    "answers": [{"content": "A1"}, {"content": "A2"}],
+                }
+            ]
+            res = build_presentation(tpl_path, questions, out_path)
+            self.assertTrue(res["integrity"]["ok"])
+            with zipfile.ZipFile(out_path, "r") as zout:
+                s1 = ET.fromstring(zout.read("ppt/slides/slide1.xml"))
+                for sp in s1.findall(f".//{{{NS_P}}}sp"):
+                    nv = sp.find(f"{{{NS_P}}}nvSpPr/{{{NS_P}}}cNvPr")
+                    if nv is not None and nv.attrib.get("name") == "Question Text Q1":
+                        rpr = sp.find(f".//{{{NS_A}}}rPr")
+                        sz = int(rpr.attrib["sz"])
+                        self.assertLessEqual(sz, 2600)
+                        break
+                else:
+                    self.fail("Question Text Q1 not found")
 
 
 if __name__ == "__main__":

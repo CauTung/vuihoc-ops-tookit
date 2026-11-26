@@ -67,14 +67,18 @@ async function main() {
   if (cmd === 'plan') {
     if (!args.sheet) throw new Error('Cần --sheet <path-to-raw.json>');
     const sheetJson = await readJsonFile(args.sheet);
+    const allDates = args['all-dates'] === 'true';
+    const hasExplicitRange = Boolean(args.from || args.to);
+    const days = !allDates && !hasExplicitRange ? (args.days ? Number(args.days) : 14) : undefined;
     const plan = buildSyncPlan(sheetJson, {
       fromIso: args.from,
       toIso: args.to,
+      days,
       overwrite: args.overwrite === 'true',
     });
     await writeLog(
       'INFO',
-      `plan sheet=${args.sheet} from=${args.from || ''} to=${args.to || ''} overwrite=${args.overwrite === 'true'} pending=${plan.pendingRows.length} skippedInvalid=${plan.skippedInvalid.length} dateRange=${JSON.stringify(plan.dateRange)}`
+      `plan sheet=${args.sheet} from=${args.from || ''} to=${args.to || ''} days=${days || ''} allDates=${allDates} overwrite=${args.overwrite === 'true'} pending=${plan.pendingRows.length} skippedInvalid=${plan.skippedInvalid.length} dateRange=${JSON.stringify(plan.dateRange)}`
     );
     await writeOrPrint(plan, args.out);
     return;

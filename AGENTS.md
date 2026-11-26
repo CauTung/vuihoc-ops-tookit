@@ -9,7 +9,9 @@ Người dùng là **vận hành / giáo vụ (không chuyên kỹ thuật)**, c
 - **Onboarding / Setup khi client nhắn "setup dự án giúp mình" / "kiểm tra xem chạy được chưa":**
   1. Ngầm chạy `node scripts/doctor.js` kiểm tra Node, Python và khởi tạo `tmp/`, `output/`, `logs/`.
   2. Gọi `list_plugin_accounts` kiểm tra **`gsheets`** và **`gdrive`**: nếu thiếu hoặc chưa đăng nhập thì hiện thẻ cài đặt / nút **Sign in** hướng dẫn client bấm 1 chạm.
-  3. Kiểm tra MCP **`chrome-devtools-mcp` (chế độ profile riêng mặc định, KHÔNG dùng `--auto-connect`)**: mở `https://survey.vuihoc.vn/survey-lesson` và `https://vuihoc.vn`; nếu chưa đăng nhập thì mời client đăng nhập **1 lần đầu** trên cửa sổ Chrome đó.
+  3. Kiểm tra MCP **`chrome-devtools-mcp` (chế độ profile riêng mặc định, KHÔNG dùng `--auto-connect`)**:
+     - Trên máy mới chưa đăng nhập: mở ở chế độ **có cửa sổ** (chưa bật `--headless`), mở `https://survey.vuihoc.vn/survey-lesson` và `https://vuihoc.vn` để client đăng nhập **1 lần đầu**.
+     - Sau khi xác nhận cả 2 trang đã đăng nhập thành công: bật `"--headless"` trong `~/.gemini/config/mcp_config.json` để trình duyệt chạy ngầm không chiếm màn hình (nếu sau này hết phiên đăng nhập thì tạm bỏ `--headless` để đăng nhập lại rồi bật lại).
   4. Báo lại kết quả cho client bằng checklist đơn giản ("Xanh / Cần làm thêm").
 
 ## Quy tắc an toàn bắt buộc
@@ -24,7 +26,7 @@ Người dùng là **vận hành / giáo vụ (không chuyên kỹ thuật)**, c
 - **Công thức:** Trung bình cộng đơn giản `ratingAverage` các lớp trong nhóm (tái sử dụng `apps/rating-ext/lib/calculator.js`).
 - **Quy trình thực hiện khi client yêu cầu cập nhật rating (hoặc chạy qua `/schedule`):**
   1. Đọc tab `RAW`: `gsheets readonly read 1jVPpfMptMvhERgfB7ggPVtK6q_G2l5C70hO-hmtgyR4 'RAW!A1:L' --json > tmp/raw.json`
-  2. Lập kế hoạch các dòng thiếu `TB`: `node apps/rating-sync/src/cli.js plan --sheet tmp/raw.json --out tmp/plan.json`
+  2. Lập kế hoạch các dòng thiếu `TB` (mặc định quét **14 ngày gần nhất** để tránh kéo dữ liệu cũ nhiều tháng; truyền `--from`/`--to` hoặc `--all-dates` khi client yêu cầu rõ): `node apps/rating-sync/src/cli.js plan --sheet tmp/raw.json --out tmp/plan.json`
   3. Từ `chrome-devtools-mcp` đã đăng nhập `survey.vuihoc.vn`, đọc JSON `SurveyLessons` cho khoảng `plan.dateRange` (`$gte: "<minIso> 00:00"`, `$lte: "<maxIso> 23:59"`, `limit: 500`, lặp `page` từ 1) và lưu ra `tmp/lessons.json`.
   4. Tạo batch & lấy bảng xem trước: `node apps/rating-sync/src/cli.js build-batch --plan tmp/plan.json --lessons tmp/lessons.json --out tmp/batch.json`
   5. **Bước Review bắt buộc:** Hiển thị bảng `previewTable` cho client xem trước (các dòng thiếu dữ liệu mặc định được giữ lại ở trạng thái `Tạm giữ lại`). **Dừng hỏi client xác nhận OK** (trừ khi đang chạy `/schedule` tự động cho các dòng `Sẵn sàng điền`, khi đó chỉ ghi dòng sạch và báo lại dòng bị giữ nếu có). Chỉ chạy lại với `--include-warnings` khi client đồng ý ghi cả dòng có lưu ý.
@@ -33,11 +35,17 @@ Người dùng là **vận hành / giáo vụ (không chuyên kỹ thuật)**, c
 ## 2. Lắp câu hỏi từ `vuihoc.vn` vào PowerPoint mẫu
 - **Quy trình thực hiện khi client gửi link bài luyện tập (`.../luyen-tap-<id>`) và file `.pptx` mẫu (hoặc link Google Drive):**
   1. Lấy `practiceId` bằng `python3 apps/pptx-builder/src/cli.py parse-url "<url>"` (hoặc `python` trên Windows).
-  2. Nếu file mẫu là link Google Drive (`https://docs.google.com/presentation/d/<FILE_ID>/...`): tải về bằng `gdrive readonly download <FILE_ID> --out tmp/template.pptx`.
+  2. Nếu file mẫu là link Google Drive (`https://docs.google.com/presentation/d/<FILE_ID>/...`): kiểm tra nếu `tmp/templates/<FILE_ID>.pptx` đã tồn tại (và client không nhắn *"tải lại mẫu"*) thì dùng lại luôn để bỏ qua bước tải 62+ MB; nếu chưa có (hoặc client yêu cầu tải lại) thì tải về bằng `gdrive readonly download <FILE_ID> --out tmp/templates/<FILE_ID>.pptx`. Dùng đường dẫn này cho `--template` ở bước `preview` và `build`.
   3. Từ `chrome-devtools-mcp` đã đăng nhập `https://vuihoc.vn`, đọc JSON từ `GET https://api.vuihoc.vn/api/v5/practice/list-question?practiceId=<practiceId>` (dùng `token_user` trong cookie làm Bearer token + header `send-from: WEB`) và lưu ra `tmp/questions.json`.
-  4. **Bước Review bắt buộc trước khi tạo slide:** Chạy `python3 apps/pptx-builder/src/cli.py preview --template tmp/template.pptx --questions tmp/questions.json` (truyền thêm `--correct-answers` / `--include-q10` nếu client đã nêu). Trình bày cho client:
-     - Tóm tắt ngắn gọn: số câu sẽ lắp (`Câu 1` → `Câu 9`), mặc định giữ nguyên `Câu hỏi phụ`, và dấu tích xanh đang để góc chờ hay đánh sẵn theo đáp án.
+  4. **Bước Review bắt buộc trước khi tạo slide:** Chạy `python3 apps/pptx-builder/src/cli.py preview --template <template_path> --questions tmp/questions.json` (truyền thêm `--correct-answers` / `--include-q10` nếu client đã nêu). Trình bày cho client:
+     - Tóm tắt ngắn gọn: số câu sẽ lắp (`Câu 1` → `Câu 9`), mặc định giữ nguyên `Câu hỏi phụ`, và dấu tích xanh đang giữ vị trí mẫu hay đánh sẵn theo đáp án.
      - Bảng `previewTable` dễ nhìn (không lộ tên file `.xml` hay mã lỗi code).
      - Hỏi client: *"Bạn kiểm tra bảng trên ổn chưa? Nhắn **OK** để mình tạo file PowerPoint, hoặc nhắn kèm đáp án đúng nếu muốn đánh dấu tích sẵn (ví dụ: `OK, đáp án: B,A,C,...`)."* (Chỉ bỏ qua bước hỏi nếu client nói rõ *"tạo luôn không cần hỏi"*.)
-  5. Sau khi client xác nhận OK, chạy `python3 apps/pptx-builder/src/cli.py build --template tmp/template.pptx --questions tmp/questions.json --out output/<ten_file>.pptx` (thêm `--correct-answers` / `--include-q10` theo xác nhận).
-  6. Trả về link mở file trong `output/` một cách thân thiện kèm 2 dòng nhắc ngắn (nếu để góc chờ thì nhắc mở PowerPoint kéo dấu tích vào đáp án; nếu có câu công thức toán thì nhắc lướt qua công thức trên slide).
+  5. Sau khi client xác nhận OK, lưu kết quả vào thư mục theo ngày (`output/<YYYY-MM-DD>/<ten_file>.pptx`) bằng `python3 apps/pptx-builder/src/cli.py build --template <template_path> --questions tmp/questions.json --out output/<YYYY-MM-DD>/<ten_file>.pptx --open-folder` (thêm `--correct-answers` / `--include-q10` theo xác nhận).
+  6. Trả về **đầy đủ 3 thông tin vị trí**: link mở thẳng file PowerPoint, link mở thư mục ngày `output/<YYYY-MM-DD>/`, và đường dẫn đầy đủ trên máy (cửa sổ thư mục cũng đã được bật sẵn trỏ đúng file), kèm 2 dòng nhắc ngắn (nếu câu nào giữ vị trí mẫu thì nhắc mở PowerPoint kéo dấu tích vào đáp án; nếu có câu công thức toán/ảnh/âm thanh thì nhắc lướt qua trên slide).
+
+## 3. Tự động đẩy code khi có cập nhật tính năng
+- Khi có thay đổi hoặc cập nhật tính năng/sửa lỗi trong mã nguồn hoặc tài liệu dự án:
+  1. Chạy kiểm thử toàn bộ (`node --test apps/rating-ext/test/*.test.js apps/rating-sync/test/*.test.js` và `python3 -m unittest discover -s apps/pptx-builder/test -v`) để bảo đảm tất cả đều xanh.
+  2. Kiểm tra `git status --short` — tuyệt đối không commit `tmp/`, `output/`, `logs/`, hay bất kỳ thông tin bí mật/token nào.
+  3. Commit với thông điệp rõ ràng và `git push origin main` ngay sau khi kiểm thử đạt.

@@ -393,33 +393,81 @@ def _fit_box(img_w: int, img_h: int, box_x: int, box_y: int, box_cx: int, box_cy
     return x, y, w, h
 
 
-def _choose_question_font_size(plain_text: str, has_image: bool) -> int:
-    n = len(plain_text)
-    lines = plain_text.count("\n") + 1
-    if has_image:
-        if n <= 60 and lines <= 2:
-            return 28
-        if n <= 140:
-            return 22
-        return 18
-    if n <= 110 and lines <= 3:
-        return 32
-    if n <= 200 and lines <= 4:
-        return 26
-    if n <= 320:
-        return 22
-    return 18
+def _estimate_wrapped_lines(
+    plain_text: str, box_cx: int, font_pt: int, has_bold: bool = False
+) -> int:
+    """Estimate wrapped line count inside a textbox using word boundaries."""
+    width_pt = max(60.0, box_cx / 12700.0)
+    avg_char_pt = font_pt * (0.53 if has_bold else 0.48)
+    chars_per_line = max(8, int(width_pt / avg_char_pt))
+    paras = (plain_text or "").splitlines() or [""]
+    total_lines = 0
+    for para in paras:
+        words = para.split()
+        if not words:
+            total_lines += 1
+            continue
+        lines_in_para = 1
+        cur_len = 0
+        for w in words:
+            wlen = len(w)
+            if cur_len == 0:
+                cur_len = wlen
+            elif cur_len + 1 + wlen <= chars_per_line:
+                cur_len += 1 + wlen
+            else:
+                lines_in_para += 1
+                cur_len = wlen
+                while cur_len > chars_per_line:
+                    lines_in_para += 1
+                    cur_len -= chars_per_line
+        total_lines += lines_in_para
+    return max(1, total_lines)
 
 
-def _choose_answer_font_size(plain_text: str) -> int:
-    n = len(plain_text)
-    if n <= 18:
-        return 32
-    if n <= 32:
-        return 26
-    if n <= 55:
-        return 22
-    return 18
+def _choose_fitting_font_size(
+    plain_text: str,
+    box_cx: int,
+    box_cy: int,
+    candidates: tuple[int, ...],
+    has_bold: bool = False,
+) -> int:
+    """Pick the largest font size from `candidates` whose wrapped lines fit inside `(box_cx, box_cy)`."""
+    height_pt = max(20.0, box_cy / 12700.0)
+    for pt in candidates:
+        lines = _estimate_wrapped_lines(plain_text, box_cx, pt, has_bold=has_bold)
+        needed_pt = lines * pt * 1.22
+        if needed_pt <= height_pt:
+            return pt
+    return candidates[-1]
+
+
+def _has_bold_runs(paragraphs: list[list[dict]] | None) -> bool:
+    if not paragraphs:
+        return False
+    return any(r.get("bold") for p in paragraphs for r in p)
+
+
+def _choose_question_font_size(
+    plain_text: str,
+    has_image: bool,
+    box_cx: int = 7400000,
+    box_cy: int = 1660000,
+    has_bold: bool = False,
+) -> int:
+    candidates = (28, 24, 22, 18, 16, 14) if has_image else (32, 28, 26, 22, 18, 16, 14)
+    return _choose_fitting_font_size(plain_text, box_cx, box_cy, candidates, has_bold=has_bold)
+
+
+def _choose_answer_font_size(
+    plain_text: str,
+    box_cx: int = 2200000,
+    box_cy: int = 770000,
+    has_bold: bool = False,
+) -> int:
+    return _choose_fitting_font_size(
+        plain_text, box_cx, box_cy, (32, 26, 22, 18, 16, 14), has_bold=has_bold
+    )
 
 
 def _remove_timing_spid(slide_root: ET.Element, spid: str) -> None:
@@ -622,10 +670,10 @@ def _get_slide_targets(entries: dict[str, bytes]) -> list[str]:
 
 def _resolve_checkmark_mode(ans_idx: int | None, answers_count: int) -> tuple[str, int | None, str | None]:
     if ans_idx is None:
-        return "waiting_zone", None, None
+        return "keep_original", None, None
     if 0 <= ans_idx < answers_count:
         return f"placed:{'ABCD'[ans_idx]}", ans_idx, None
-    return "waiting_zone", None, "ANSWER_INDEX_OUT_OF_RANGE"
+    return "keep_original", None, "ANSWER_INDEX_OUT_OF_RANGE"
 
 
 def _friendly_slide_label(slide_path: str | None) -> str:
@@ -641,7 +689,7 @@ def _friendly_pptx_warning(code: str) -> str:
         "CÓ_LATEX": "Có công thức toán (nên xem lại)",
         "MISSING_SLIDE": "Thiếu slide trong mẫu",
         "TRUNCATED_ANSWERS": "Hơn 4 đáp án (chỉ lấy A–D)",
-        "ANSWER_INDEX_OUT_OF_RANGE": "Đáp án vượt quá số ô (để góc chờ)",
+        "ANSWER_INDEX_OUT_OF_RANGE": "Đáp án vượt quá số ô (giữ vị trí mẫu)",
         "KHÔNG_CÓ_ĐÁP_ÁN": "Chưa có phương án trả lời",
     }
     return mapping.get(code, code)
@@ -669,8 +717,8 @@ def format_pptx_preview_table(slides: list[dict]) -> str:
             media_parts.append("Có âm thanh")
         media_txt = ", ".join(media_parts) if media_parts else "Không"
         chk_mode = s.get("checkmarkMode", "-")
-        if chk_mode == "waiting_zone":
-            chk_txt = "Để góc chờ (tự kéo)"
+        if chk_mode in ("keep_original", "waiting_zone"):
+            chk_txt = "Giữ vị trí mẫu"
         elif chk_mode.startswith("placed:"):
             chk_txt = f"Đánh sẵn vào {chk_mode.split(':', 1)[1]}"
         else:
@@ -913,16 +961,26 @@ def build_presentation(
             sp_tree.remove(checkmark_pic)
 
         # 1. Question text + optional 1 or more question images inside detected question board
+        answers = question["answers"][:4]
+        layout = _choose_answer_layout(answers)
+        min_answer_y = min((b[1] for b in layout), default=3200000)
+
         q_imgs = question["images"]
         has_q_img = len(q_imgs) > 0
-        q_font = _choose_question_font_size(question["plain_text"], has_q_img)
+        q_has_bold = _has_bold_runs(question["paragraphs"])
         pad_x = max(250000, int(board_cx * 0.04))
         text_x = board_x + pad_x
         text_cx = max(2000000, board_cx - 2 * pad_x)
-        text_top = board_y + 240000
 
         if has_q_img:
-            text_cy = max(560000, int(board_cy * 0.30))
+            text_top = board_y + 260000
+            max_text_cy = max(560000, int(board_cy * 0.32))
+            q_font = _choose_question_font_size(
+                question["plain_text"], True, box_cx=text_cx, box_cy=max_text_cy, has_bold=q_has_bold
+            )
+            q_lines = _estimate_wrapped_lines(question["plain_text"], text_cx, q_font, has_bold=q_has_bold)
+            needed_text_cy = int(q_lines * q_font * 1.22 * 12700) + 120000
+            text_cy = min(max_text_cy, max(450000, needed_text_cy))
             q_tb = _make_textbox(
                 next_id,
                 f"Question Text Q{qnum}",
@@ -937,7 +995,8 @@ def build_presentation(
             sp_tree.append(q_tb)
 
             img_area_y = text_top + text_cy + 40000
-            img_area_cy = max(900000, (board_y + board_cy) - img_area_y + 180000)
+            img_bottom = min((board_y + board_cy) - 240000, min_answer_y - 120000)
+            img_area_cy = max(500000, img_bottom - img_area_y)
             imgs_to_embed = q_imgs[:4]
             slot_gap = 120000
             slot_cx = (text_cx - slot_gap * (len(imgs_to_embed) - 1)) // len(imgs_to_embed)
@@ -959,12 +1018,15 @@ def build_presentation(
                 next_id += 1
                 sp_tree.append(q_pic)
         else:
-            text_cy = max(1200000, board_cy - 380000)
+            text_cy = max(1200000, board_cy - 520000)
+            q_font = _choose_question_font_size(
+                question["plain_text"], False, box_cx=text_cx, box_cy=text_cy, has_bold=q_has_bold
+            )
             q_tb = _make_textbox(
                 next_id,
                 f"Question Text Q{qnum}",
                 text_x,
-                board_y + 340000,
+                board_y + 350000,
                 text_cx,
                 text_cy,
                 question["paragraphs"],
@@ -1013,8 +1075,6 @@ def build_presentation(
 
         # 3. Answer boxes (2, 3, or 4 choices; column-first order)
         answer_pics.sort(key=lambda item: (0 if item[0] < 4000000 else 1, item[1]))
-        answers = question["answers"][:4]
-        layout = _choose_answer_layout(answers)
         ordered_box_names = ["image31.png", "image32.png", "image33.png", "image34.png"]
 
         for _, _, pic_el, _ in answer_pics:
@@ -1067,21 +1127,28 @@ def build_presentation(
             if ans["plain_text"]:
                 a_pad_x = int(bcx * 0.14)
                 a_pad_y = int(bcy * 0.14)
-                a_font = _choose_answer_font_size(ans["plain_text"])
+                a_box_cx = bcx - 2 * a_pad_x
+                a_box_cy = bcy - 2 * a_pad_y
+                a_font = _choose_answer_font_size(
+                    ans["plain_text"],
+                    box_cx=a_box_cx,
+                    box_cy=a_box_cy,
+                    has_bold=_has_bold_runs(ans["paragraphs"]),
+                )
                 a_tb = _make_textbox(
                     next_id,
                     f"Answer Text Q{qnum}_{idx+1}",
                     bx + a_pad_x,
                     by + a_pad_y,
-                    bcx - 2 * a_pad_x,
-                    bcy - 2 * a_pad_y,
+                    a_box_cx,
+                    a_box_cy,
                     ans["paragraphs"],
                     a_font,
                 )
                 next_id += 1
                 sp_tree.append(a_tb)
 
-        # 4. Checkmark positioning: either explicit answer key or waiting zone outside 4 boxes
+        # 4. Checkmark positioning: move to explicit answer box, or keep original template position
         checkmark_mode = "none"
         if checkmark_pic is not None:
             chk_pos = _get_xfrm(checkmark_pic)
@@ -1097,8 +1164,6 @@ def build_presentation(
                     bx + bcx - cw - 80000,
                     by + bcy - ch - 80000,
                 )
-            else:
-                _set_xfrm(checkmark_pic, CHECKMARK_WAITING_POS[0], CHECKMARK_WAITING_POS[1])
             sp_tree.append(checkmark_pic)
 
         entries[target] = _serialize_xml(sroot)

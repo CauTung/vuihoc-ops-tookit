@@ -84,3 +84,25 @@ test('buildGsheetsBatch skips warning rows by default and supports includeWarnin
   assert.ok(forcedRes.previewTable.includes('| 808 | 17/11/2026 | 939 + 942 + 999 | 4.7, 4.6, - | 4,65 | Điền kèm lưu ý (Thiếu dữ liệu lớp 999)'));
   assert.ok(forcedRes.previewTable.includes('| 811 | 18/11/2026 | 999 | - | - | Tạm giữ lại (Thiếu dữ liệu lớp 999; Chưa có dữ liệu điểm) |'));
 });
+
+test('buildSyncPlan limits pending rows to recent N days when days option is provided', () => {
+  const sheet = {
+    values: [
+      makeRow('Ngày đánh giá', 'ID', 'TB'),
+      makeRow('02/06/2026', '764 + 768', ''),
+      makeRow('15/11/2026', '922', ''),
+      makeRow('25/11/2026', '931 + 935', ''),
+    ],
+  };
+
+  const plan = buildSyncPlan(sheet, {
+    days: 14,
+    referenceDate: new Date(2026, 10, 26), // 2026-11-26 -> window 2026-11-13..2026-11-26
+  });
+  assert.equal(plan.pendingRows.length, 2);
+  assert.deepEqual(
+    plan.pendingRows.map((r) => r.rowNumber),
+    [3, 4]
+  );
+  assert.deepEqual(plan.dateRange, { minIso: '2026-11-15', maxIso: '2026-11-25' });
+});

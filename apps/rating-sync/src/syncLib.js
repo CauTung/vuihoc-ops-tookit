@@ -45,11 +45,37 @@ export function extractLessons(lessonsJson) {
   throw new Error('Dữ liệu lessons JSON không hợp lệ');
 }
 
+function shiftIsoDays(isoDate, deltaDays) {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  const yy = String(dt.getUTCFullYear()).padStart(4, '0');
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+function getLocalTodayIso(refDate = new Date()) {
+  const yy = String(refDate.getFullYear()).padStart(4, '0');
+  const mm = String(refDate.getMonth() + 1).padStart(2, '0');
+  const dd = String(refDate.getDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
 /**
  * Scan RAW!A1:L rows and find rows that need TB populated.
  * Columns: C (index 2) = Ngày đánh giá, D (index 3) = ID, L (index 11) = TB.
  */
-export function buildSyncPlan(sheetJson, { fromIso, toIso, overwrite = false } = {}) {
+export function buildSyncPlan(
+  sheetJson,
+  { fromIso, toIso, days, referenceDate, overwrite = false } = {}
+) {
+  let effectiveFrom = fromIso;
+  let effectiveTo = toIso;
+  if (!effectiveFrom && !effectiveTo && Number.isFinite(days) && days > 0) {
+    effectiveTo = getLocalTodayIso(referenceDate);
+    effectiveFrom = shiftIsoDays(effectiveTo, -(Math.floor(days) - 1));
+  }
+
   const rows = extractSheetRows(sheetJson);
   const pendingRows = [];
   const skippedInvalid = [];
@@ -69,8 +95,8 @@ export function buildSyncPlan(sheetJson, { fromIso, toIso, overwrite = false } =
       continue;
     }
 
-    if (fromIso && isoDate < fromIso) continue;
-    if (toIso && isoDate > toIso) continue;
+    if (effectiveFrom && isoDate < effectiveFrom) continue;
+    if (effectiveTo && isoDate > effectiveTo) continue;
     if (!overwrite && currentTb !== '') continue;
 
     if (!idRaw) {
@@ -98,7 +124,16 @@ export function buildSyncPlan(sheetJson, { fromIso, toIso, overwrite = false } =
     dateRange = { minIso, maxIso };
   }
 
-  return { pendingRows, skippedInvalid, dateRange };
+  return {
+    pendingRows,
+    skippedInvalid,
+    dateRange,
+    appliedWindow: {
+      fromIso: effectiveFrom || null,
+      toIso: effectiveTo || null,
+      days: !fromIso && !toIso && Number.isFinite(days) && days > 0 ? Math.floor(days) : null,
+    },
+  };
 }
 
 function formatFriendlyWarning(w) {

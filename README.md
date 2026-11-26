@@ -24,8 +24,9 @@ Bạn chỉ cần nhắn cho AGY:
 **AGY sẽ làm theo 2 bước an toàn:**
 1. **Gửi bảng xem trước (Review):** Hiện bảng tóm tắt `Câu 1 → Câu 9` (nội dung, các đáp án, ảnh/âm thanh, lưu ý công thức toán nếu có, vị trí dấu tích xanh) để bạn liếc qua trước.
 2. **Bạn nhắn `OK` → AGY mới xuất file:**
-   - Nhắn **`OK`**: Xuất file vào thư mục `output/`, dấu tích xanh để gọn ở góc chờ bên ngoài để bạn tự kéo vào đáp án.
+   - Nhắn **`OK`**: Xuất file vào thư mục theo ngày **`output/YYYY-MM-DD/`** (giữ nguyên vị trí dấu tích gốc trên file mẫu để bạn tự kéo vào đáp án).
    - Hoặc nhắn kèm đáp án đúng: **`OK, đáp án: B,A,C,B,A,B,A,C,D`** → AGY tự đặt sẵn dấu tích xanh vào đúng ô.
+   - Sau khi xuất xong, AGY báo rõ đường dẫn, gửi link mở file/thư mục và tự bật sẵn cửa sổ thư mục trỏ đúng file vừa tạo.
    - *(Mặc định luôn giữ nguyên slide **Câu hỏi phụ / Câu 10** trong file mẫu).*
 
 ---
@@ -46,7 +47,7 @@ Bạn chỉ cần nhắn cho AGY:
 
 ## 3. Lưu file kết quả & Hỗ trợ khi có lỗi
 
-- **File PowerPoint xuất ra:** nằm gọn trong thư mục `output/` ngay trong dự án (không bị đẩy nhầm lên Git).
+- **File PowerPoint xuất ra:** nằm gọn theo từng thư mục ngày trong `output/YYYY-MM-DD/` ngay trong dự án (không bị đẩy nhầm lên Git).
 - **Nếu cần hỗ trợ từ xa (TeamViewer):** mọi nhật ký chạy được lưu tự động trong `logs/` để kỹ thuật mở xem và xử lý nhanh (không lưu mật khẩu hay token).
 
 ---

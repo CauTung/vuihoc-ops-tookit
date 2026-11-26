@@ -11,7 +11,8 @@ Cho phép client chat trực tiếp trên **AGY App** (hoặc đặt lịch `/sc
 1. **Đọc Sheet:**
    `gsheets readonly read 1jVPpfMptMvhERgfB7ggPVtK6q_G2l5C70hO-hmtgyR4 'RAW!A1:L' --json > tmp/raw.json`
 2. **Lập kế hoạch các dòng cần điền:**
-   `node apps/rating-sync/src/cli.js plan --sheet tmp/raw.json [--from YYYY-MM-DD --to YYYY-MM-DD] [--overwrite] --out tmp/plan.json`
+   `node apps/rating-sync/src/cli.js plan --sheet tmp/raw.json [--days 14 | --from YYYY-MM-DD --to YYYY-MM-DD | --all-dates] [--overwrite] --out tmp/plan.json`
+   *(Mặc định quét 14 ngày gần nhất khi không truyền `--from`/`--to`/`--all-dates` để không tải thừa dữ liệu nhiều tháng trước.)*
 3. **Lấy dữ liệu Survey (chỉ đọc):**
    - Agent gọi GraphQL `SurveyLessons` trên phiên đã đăng nhập `survey.vuihoc.vn` cho khoảng `[minIso 00:00, maxIso 23:59]` (`limit: 500`, lặp `page` từ 1) và lưu ra `tmp/lessons.json`.
 4. **Tính toán, xem preview & xuất `batch.json`:**
