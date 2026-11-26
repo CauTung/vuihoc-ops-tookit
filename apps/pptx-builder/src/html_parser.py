@@ -6,7 +6,7 @@ import os
 import re
 
 LATEX_TOKEN_RE = re.compile(
-    r"(\$\$?|\\\[|\\\]|\\\(|\\\)|\\(?:frac|times|div|cdot|pm|le|leq|ge|geq|ne|neq|approx|sqrt|left|right|text|mathrm|circ|degree)\b|\^\{?\d+\}?)"
+    r"(\$\$?|\\\[|\\\]|\\\(|\\\)|\\(?:frac|times|div|cdot|pm|le|leq|ge|geq|ne|neq|approx|sqrt|left|right|text|mathrm|circ|degree)(?![A-Za-z])|\\%|\^\{?\d+\}?)"
 )
 
 SUPERSCRIPT_DIGITS = str.maketrans("0123456789+-()", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁽⁾")
@@ -25,7 +25,7 @@ def _clean_latex_in_text(text: str) -> tuple[str, bool]:
     # Strip math delimiters
     s = re.sub(r"\$\$|\$|\\\[|\\\]|\\\(|\\\)", "", s)
     # Remove \left and \right sizing prefixes
-    s = re.sub(r"\\(?:left|right)\b", "", s)
+    s = re.sub(r"\\(?:left|right)(?![A-Za-z])", "", s)
     # Unwrap \text{...} / \mathrm{...}
     s = re.sub(r"\\(?:text|mathrm)\{([^{}]*)\}", r"\1", s)
     # Convert simple fractions \frac{a}{b} -> a/b (iteratively for nested simple cases)
@@ -38,16 +38,17 @@ def _clean_latex_in_text(text: str) -> tuple[str, bool]:
     s = re.sub(r"\\sqrt\{([^{}]+)\}", r"√(\1)", s)
 
     replacements = [
-        (r"\\times\b", "×"),
-        (r"\\div\b", "÷"),
-        (r"\\cdot\b", "·"),
-        (r"\\pm\b", "±"),
-        (r"\\leq?\b", "≤"),
-        (r"\\geq?\b", "≥"),
-        (r"\\neq?\b", "≠"),
-        (r"\\approx\b", "≈"),
-        (r"\\degree\b", "°"),
+        (r"\\times(?![A-Za-z])", "×"),
+        (r"\\div(?![A-Za-z])", "÷"),
+        (r"\\cdot(?![A-Za-z])", "·"),
+        (r"\\pm(?![A-Za-z])", "±"),
+        (r"\\leq?(?![A-Za-z])", "≤"),
+        (r"\\geq?(?![A-Za-z])", "≥"),
+        (r"\\neq?(?![A-Za-z])", "≠"),
+        (r"\\approx(?![A-Za-z])", "≈"),
+        (r"\\degree(?![A-Za-z])", "°"),
         (r"\^\{\\circ\}|\^\\circ", "°"),
+        (r"\\%", "%"),
     ]
     for pattern, repl in replacements:
         s = re.sub(pattern, repl, s)

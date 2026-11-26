@@ -115,8 +115,8 @@ export function formatPreviewTable(report) {
     '|---:|---|---|---|---:|---|',
   ];
   for (const r of report) {
-    const note = r.skippedDueToWarning
-      ? `BỎ QUA (${r.warnings.join('; ')})`
+    const note = !r.willWrite
+      ? `BỎ QUA (${r.warnings.join('; ') || 'KHÔNG_CÓ_DỮ_LIỆU'})`
       : r.warnings.length > 0
         ? `GHI KÈM CẢNH BÁO (${r.warnings.join('; ')})`
         : 'OK';

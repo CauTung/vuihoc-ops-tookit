@@ -16,6 +16,7 @@ from pptx_updater import (
     NS_A,
     NS_P,
     build_presentation,
+    get_image_size,
     verify_pptx_integrity,
 )
 
@@ -162,8 +163,23 @@ class TestHtmlParser(unittest.TestCase):
         self.assertTrue(latex_parsed["has_latex"])
         self.assertEqual(latex_parsed["plain_text"], "Tính 1/2 × 4² ≤ 10")
 
+        compact_latex = parse_rich_html(r"<p>$3\times2\div6$ và $50\%$, $x\le5$</p>")
+        self.assertTrue(compact_latex["has_latex"])
+        self.assertEqual(compact_latex["plain_text"], "3×2÷6 và 50%, x≤5")
+
         cmp_ans = parse_rich_html("<p>&gt;</p>", ">")
         self.assertEqual(cmp_ans["plain_text"], ">")
+
+    def test_get_image_size_supports_webp_vp8x(self):
+        # 640x480 WebP VP8X header
+        vp8x = (
+            b"RIFF\x1e\x00\x00\x00WEBPVP8X"
+            + struct.pack("<I", 10)
+            + b"\x00\x00\x00\x00"
+            + (640 - 1).to_bytes(3, "little")
+            + (480 - 1).to_bytes(3, "little")
+        )
+        self.assertEqual(get_image_size(vp8x), (640, 480))
 
     def test_parse_correct_answers_supports_positional_and_explicit(self):
         self.assertEqual(parse_correct_answers("B,A,c"), {1: 1, 2: 0, 3: 2})

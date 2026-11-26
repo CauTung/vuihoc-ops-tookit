@@ -81,5 +81,6 @@ test('buildGsheetsBatch skips warning rows by default and supports includeWarnin
     { op: 'write', range: 'RAW!L808', data: [[4.65]] },
     { op: 'write', range: 'RAW!L810', data: [[4.675]] },
   ]);
-  assert.ok(forcedRes.previewTable.includes('GHI KÈM CẢNH BÁO'));
+  assert.ok(forcedRes.previewTable.includes('| 808 | 17/11/2026 | 939 + 942 + 999 | 4.7, 4.6, - | 4,65 | GHI KÈM CẢNH BÁO'));
+  assert.ok(forcedRes.previewTable.includes('| 811 | 18/11/2026 | 999 | - | - | BỎ QUA (THIẾU_LỚP: 999; KHÔNG_CÓ_DỮ_LIỆU) |'));
 });

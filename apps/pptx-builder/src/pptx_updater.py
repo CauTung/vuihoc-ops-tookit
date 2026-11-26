@@ -91,11 +91,25 @@ def _serialize_xml(root: ET.Element, default_ns: str | None = None) -> bytes:
 
 
 def get_image_size(data: bytes) -> tuple[int, int]:
-    """Read (width, height) from PNG, JPEG, or GIF bytes without external dependencies."""
+    """Read (width, height) from PNG, JPEG, GIF, or WebP bytes without external dependencies."""
     if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24:
         return struct.unpack(">II", data[16:24])
     if data[:6] in (b"GIF87a", b"GIF89a") and len(data) >= 10:
         return struct.unpack("<HH", data[6:10])
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP" and len(data) >= 30:
+        chunk = data[12:16]
+        if chunk == b"VP8X":
+            w = 1 + int.from_bytes(data[24:27], "little")
+            h = 1 + int.from_bytes(data[27:30], "little")
+            return w, h
+        if chunk == b"VP8L":
+            b0, b1, b2, b3 = data[21:25]
+            w = 1 + (((b1 & 0x3F) << 8) | b0)
+            h = 1 + (((b3 & 0x0F) << 10) | (b2 << 2) | ((b1 & 0xC0) >> 6))
+            return w, h
+        if chunk == b"VP8 " and data[23:26] == b"\x9d\x01\x2a":
+            w, h = struct.unpack("<HH", data[26:30])
+            return w & 0x3FFF, h & 0x3FFF
     if data[:2] == b"\xff\xd8":
         i = 2
         while i + 4 < len(data):
@@ -546,7 +560,10 @@ def verify_pptx_integrity(pptx_path: str) -> dict:
 
             rels_path = s_path.replace("ppt/slides/", "ppt/slides/_rels/") + ".rels"
             rels = (
-                {el.attrib["Id"]: el.attrib["Target"] for el in ET.fromstring(z.read(rels_path))}
+                {
+                    el.attrib["Id"]: (el.attrib.get("Target", ""), el.attrib.get("TargetMode", ""))
+                    for el in ET.fromstring(z.read(rels_path))
+                }
                 if rels_path in names
                 else {}
             )
@@ -554,7 +571,14 @@ def verify_pptx_integrity(pptx_path: str) -> dict:
                 for attr in (_q(NS_R, "embed"), _q(NS_R, "link")):
                     rid = el.attrib.get(attr)
                     if rid:
-                        tgt = rels.get(rid)
+                        entry = rels.get(rid)
+                        if not entry:
+                            raise ValueError(f"Liên kết {rid} bị thiếu trong {s_path}")
+                        tgt, mode = entry
+                        if mode.lower() == "external":
+                            if not tgt:
+                                raise ValueError(f"Liên kết ngoài {rid} rỗng trong {s_path}")
+                            continue
                         if not tgt or posixpath.normpath(posixpath.join("ppt/slides", tgt)) not in names:
                             raise ValueError(f"Liên kết {rid} -> {tgt!r} bị hỏng trong {s_path}")
 
@@ -590,10 +614,11 @@ def build_presentation(
     pres_rels = _parse_xml_preserving_ns(entries["ppt/_rels/presentation.xml.rels"])
     ct_root = _parse_xml_preserving_ns(entries["[Content_Types].xml"])
 
-    rid_to_slide_target = {
-        rel.attrib["Id"]: "ppt/" + rel.attrib["Target"].lstrip("/")
-        for rel in pres_rels
-    }
+    rid_to_slide_target = {}
+    for rel in pres_rels:
+        raw_t = rel.attrib["Target"].lstrip("/")
+        norm_t = raw_t if raw_t.startswith("ppt/") else f"ppt/{raw_t}"
+        rid_to_slide_target[rel.attrib["Id"]] = posixpath.normpath(norm_t)
 
     slide_targets = []
     for sld in pres_root.findall(f".//{_q(NS_P, 'sldIdLst')}/{_q(NS_P, 'sldId')}"):
