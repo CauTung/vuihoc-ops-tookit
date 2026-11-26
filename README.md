@@ -1,85 +1,83 @@
-# vuihoc-ops-toolkit
+# Trợ lý vận hành Vuihoc trên AGY App
 
-Monorepo công cụ hỗ trợ vận hành Vuihoc (chạy trên Windows / macOS / Linux, không phụ thuộc thư viện npm/pip ngoài):
+Bạn **không cần biết kỹ thuật hay chạy câu lệnh nào** — mọi thao tác chỉ cần mở dự án này trong **AGY App** và **chat bình thường như nhắn tin**.
+
+---
+
+## 1. Bắt đầu lần đầu (chỉ làm 1 lần trên máy mới)
+
+1. Mở **AGY App** → chọn mở thư mục **`vuihoc-ops-toolkit`**.
+2. Nhắn vào khung chat:
+   > **Setup dự án giúp mình**
+3. Làm theo 2 bước AGY hướng dẫn trên màn hình:
+   - Bấm **Sign in** kết nối tài khoản Google cho **`gsheets`** (để ghi Google Sheet) và **`gdrive`** (nếu có gửi link PowerPoint trên Google Drive).
+   - Đăng nhập **1 lần đầu** vào `survey.vuihoc.vn` và `vuihoc.vn` trên cửa sổ Chrome mà AGY mở sẵn (lần sau không cần đăng nhập lại).
+
+---
+
+## 2. Cách sử dụng hằng ngày (chỉ cần chat)
+
+### Việc 1: Tạo slide PowerPoint từ bài luyện tập `vuihoc.vn`
+Bạn chỉ cần nhắn cho AGY:
+> **Lắp câu hỏi từ link `https://vuihoc.vn/.../luyen-tap-84661` vào file mẫu `D:\TaiLieu\template.pptx` (hoặc link Google Drive)**
+
+**AGY sẽ làm theo 2 bước an toàn:**
+1. **Gửi bảng xem trước (Review):** Hiện bảng tóm tắt `Câu 1 → Câu 9` (nội dung, các đáp án, ảnh/âm thanh, lưu ý công thức toán nếu có, vị trí dấu tích xanh) để bạn liếc qua trước.
+2. **Bạn nhắn `OK` → AGY mới xuất file:**
+   - Nhắn **`OK`**: Xuất file vào thư mục `output/`, dấu tích xanh để gọn ở góc chờ bên ngoài để bạn tự kéo vào đáp án.
+   - Hoặc nhắn kèm đáp án đúng: **`OK, đáp án: B,A,C,B,A,B,A,C,D`** → AGY tự đặt sẵn dấu tích xanh vào đúng ô.
+   - *(Mặc định luôn giữ nguyên slide **Câu hỏi phụ / Câu 10** trong file mẫu).*
+
+---
+
+### Việc 2: Điền cột `TB` trên Google Sheet `RATING DUO TOÁN`
+Bạn chỉ cần nhắn cho AGY:
+> **Cập nhật các dòng còn thiếu cột TB trong Google Sheet RATING DUO TOÁN**
+*(Hoặc chỉ định ngày cụ thể: "Tính rating ngày 16/11 và 17/11 vào sheet")*
+
+**AGY sẽ làm theo 2 bước an toàn:**
+1. **Gửi bảng xem trước (Review):** Tính điểm từng lớp + `Điểm TB`. Những dòng nào bị thiếu dữ liệu lớp sẽ tự động gắn **`Tạm giữ lại`** để tránh ghi nhầm.
+2. **Bạn nhắn `OK` → AGY mới ghi vào Sheet:** Chỉ điền đúng các ô `TB` đang trống, không làm ảnh hưởng các cột khác.
+
+- **Đặt lịch tự động hằng ngày:** Gõ `/schedule` trong khung chat AGY (ví dụ 22:00 mỗi tối) với nội dung:
+  > *Đọc Sheet RAW của RATING DUO TOÁN, tự điền các dòng trống TB có trạng thái Sẵn sàng; nếu có dòng bị Tạm giữ lại thì nhắn báo để mình duyệt.*
+
+---
+
+## 3. Lưu file kết quả & Hỗ trợ khi có lỗi
+
+- **File PowerPoint xuất ra:** nằm gọn trong thư mục `output/` ngay trong dự án (không bị đẩy nhầm lên Git).
+- **Nếu cần hỗ trợ từ xa (TeamViewer):** mọi nhật ký chạy được lưu tự động trong `logs/` để kỹ thuật mở xem và xử lý nhanh (không lưu mật khẩu hay token).
+
+---
+
+## 4. Phần dành cho Dev / Kỹ thuật (cấu trúc & kiểm thử)
 
 | Module | Đường dẫn | Mô tả | Trạng thái |
 |---|---|---|---|
 | Rating Extension | `apps/rating-ext` | Chrome Extension (MV3) tính TB rating nhóm lớp từ `survey.vuihoc.vn` | Đã hoàn thành MVP |
-| Rating Sync (AGY) | `apps/rating-sync` | CLI đọc Sheet `RAW`, in bảng preview, bảo vệ cảnh báo & ghi qua `gsheets` CLI | Đã hoàn thành |
-| PowerPoint Builder | `apps/pptx-builder` | Python 3 CLI lấy câu hỏi từ `vuihoc.vn` lắp vào `.pptx` mẫu (đặt dấu tích vùng chờ / `--correct-answers`, kiểm tra OOXML) | Đã hoàn thành |
+| Rating Sync (AGY) | `apps/rating-sync` | Node CLI đọc Sheet `RAW`, in bảng preview, bảo vệ cảnh báo & ghi qua `gsheets` | Đã hoàn thành |
+| PowerPoint Builder | `apps/pptx-builder` | Python 3 CLI (0 dependency ngoài) `preview` + `build` `.pptx` & kiểm tra OOXML | Đã hoàn thành |
 
-## Tài liệu Spec & Quy tắc Agent
-- Spec: `docs/rating-ext-spec.md` | `docs/rating-sync-spec.md` | `docs/pptx-builder-spec.md`
-- Quy trình chuẩn cho AGY App: `AGENTS.md`
+- Tài liệu Spec: `docs/rating-ext-spec.md` | `docs/rating-sync-spec.md` | `docs/pptx-builder-spec.md`
+- Quy trình Agent chuẩn: `AGENTS.md`
 
----
-
-## 1. Setup trên máy mới khi dùng AGY App
-
-### Yêu cầu môi trường
-- **Node.js** (>= 20, đã kiểm chứng trên v24; không cần `npm install`).
-- **Python 3** (>= 3.9, chỉ dùng thư viện chuẩn, không cần `pip install`; Windows có thể dùng `python` thay `python3`).
-- **Google Chrome** (nếu dùng thêm Chrome Extension `apps/rating-ext`).
-
-### Các bước cài đặt trên AGY App
-1. **Clone/tải repo** `vuihoc-ops-toolkit` về máy.
-2. Mở **AGY App** → vào mục **Projects** → mở thư mục gốc `vuihoc-ops-toolkit` (AGY tự đọc `AGENTS.md`).
-3. **Kiểm tra nhanh môi trường:**
-   - Chat câu **"Setup dự án giúp mình"** (hoặc chạy `node scripts/doctor.js` để kiểm tra Node, Python và khởi tạo `tmp/`, `output/`, `logs/`).
-4. **Cài & đăng nhập Plugins Google trong AGY App (`gsheets`, `gdrive`):**
-   - Trong **Skills & Customizations → Plugins Manager**, bật và bấm **Sign in** Google cho **`gsheets`** (bắt buộc) và **`gdrive`** (cần khi dùng link Google Drive cho file `.pptx` mẫu).
-5. **Cài MCP `chrome-devtools-mcp` chế độ profile riêng (không dùng `--auto-connect`):**
-   - Trong cấu hình MCP của AGY App, dùng `npx -y chrome-devtools-mcp@latest` (giữ profile riêng mặc định, không gắn `--auto-connect` để tránh popup *Allow remote debugging* của Chrome 144+, đồng thời vẫn gọi được API JSON trực tiếp cực nhanh).
-   - Đăng nhập **1 lần đầu** `https://survey.vuihoc.vn` và `https://vuihoc.vn` trong cửa sổ Chrome đó; cookie sẽ tự lưu cho các lần sau.
-6. **Cấu hình Project-Level Settings (khuyến nghị):**
-   - Trong **Browser Allowlist**, cho phép: `survey.vuihoc.vn`, `survey-api.vuihoc.vn`, `vuihoc.vn`, `api.vuihoc.vn`.
-
----
-
-## 2. Cách dùng nhanh khi chat trên AGY App
-
-- **Cập nhật Rating vào Sheet `RAW`:**
-  - Nhắn: *"Cập nhật các dòng còn thiếu cột TB trong Google Sheet RATING DUO TOÁN"* (hoặc *"Tính rating ngày 16/11 và 17/11 vào sheet"*).
-  - Tool sẽ in bảng preview; các dòng có cảnh báo (`THIẾU_LỚP`, `NHIỀU_BUỔI`) mặc định được giữ lại để bạn kiểm tra trước khi cho ghi.
-  - **Đặt lịch chạy hàng ngày:** Gõ `/schedule` trong AGY App (ví dụ 22:00 mỗi ngày): *"Đọc Sheet RAW của RATING DUO TOÁN, tính và cập nhật các dòng trống TB không có cảnh báo; nếu có cảnh báo thì báo lại để mình duyệt."*
-- **Lắp câu hỏi từ web vào PowerPoint mẫu:**
-  - Gửi link bài luyện tập (`https://vuihoc.vn/.../luyen-tap-<id>`) + đường dẫn file `.pptx` mẫu (hoặc link Google Drive).
-  - Có thể gửi kèm đáp án nếu biết trước, ví dụ: *"Lấy câu hỏi từ link ... lắp vào file ... (đáp án đúng: B,A,C,B,A,B,A,C,D)"*.
-  - Nếu không gửi kèm đáp án, dấu tích xanh sẽ được đặt sẵn ở **vùng chờ ngoài 4 ô đáp án** (tránh đánh nhầm vào ô cũ) để bạn mở file trong `output/` kéo vào đúng đáp án.
-
----
-
-## 3. Cách test & kiểm tra nghiệm thu
-
-### A. Chạy kiểm tra môi trường & unit test toàn repo
+### Chạy kiểm tra môi trường & unit test
 ```bash
 node scripts/doctor.js
 cd apps/rating-ext && node --test
 cd apps/rating-sync && node --test
 python3 -m unittest discover -s apps/pptx-builder/test -v
 ```
-*(Trên Windows, thay `python3` bằng `python` nếu cần.)*
+*(Yêu cầu Node >= 20, Python >= 3.9; trên Windows dùng `python` nếu không có `python3`.)*
 
-### B. Test PowerPoint (`apps/pptx-builder`) với file thật
-1. Chạy `build` với file `.pptx` mẫu + JSON câu hỏi:
-   ```bash
-   python3 apps/pptx-builder/src/cli.py parse-url "https://vuihoc.vn/.../luyen-tap-84661"
-   python3 apps/pptx-builder/src/cli.py build --template tmp/template.pptx --questions tmp/questions.json --out output/ket-qua.pptx
-   ```
-   *(Thêm `--correct-answers "B,A,C,..."` nếu muốn tool tự đặt dấu tích xanh.)*
-2. Mở file `.pptx` kết quả trong `output/` bằng PowerPoint (hoặc Google Slides) kiểm tra `Câu 1..9` và `Câu hỏi phụ` (giữ nguyên):
-   - Đúng đề, chữ in đậm, LaTeX cơ bản đã làm sạch (nếu có cảnh báo `CÓ_LATEX` thì rà kỹ công thức), ảnh đề/đáp án hiển thị đúng.
-   - Bố cục 2 / 3 / 4 đáp án hợp lý; bật **Slide Show (F5)** kiểm tra đồng hồ đếm ngược, icon loa phát audio mới, và dấu tích xanh nằm ở lớp trên cùng.
-   - *Ghi chú:* Ô trắng hình chữ nhật ở góc dưới bên phải (`Rectangle 1` / `Rectangle 12`) là khung chừa sẵn cho camera giáo viên trong file mẫu gốc.
+### Test nhanh PowerPoint Builder bằng CLI
+```bash
+python3 apps/pptx-builder/src/cli.py parse-url "https://vuihoc.vn/.../luyen-tap-84661"
+python3 apps/pptx-builder/src/cli.py preview --template tmp/template.pptx --questions tmp/questions.json
+python3 apps/pptx-builder/src/cli.py build --template tmp/template.pptx --questions tmp/questions.json --out output/ket-qua.pptx
+```
 
-### C. Test Chrome Extension (`apps/rating-ext`)
+### Load Chrome Extension (`apps/rating-ext`) nếu dùng thủ công
 1. Vào `chrome://extensions/` → bật **Developer mode** → **Load unpacked** chọn `apps/rating-ext`.
 2. Mở tab `https://survey.vuihoc.vn/survey-lesson` đã đăng nhập → dán 2 cột (`Ngày đánh giá`, `ID`) ngày 16–17/11/2026 → **Tính** (`4,53`, `4,60`, `4,65`, `4,68`) → **Copy cột TB**.
-
----
-
-## 4. Xem log khi có lỗi (hỗ trợ debug qua TeamViewer)
-
-Mọi log được lưu cục bộ tại `logs/` ở gốc repo (đã `.gitignore`, tự xoay vòng khi > 1MB, không chứa token/cookie):
-- `logs/pptx-builder.log` — log phân tích URL, xử lý slide, cảnh báo `CÓ_LATEX`, kết quả kiểm tra OOXML và stacktrace lỗi.
-- `logs/rating-sync.log` — log lập kế hoạch, cảnh báo `THIẾU_LỚP` / `NHIỀU_BUỔI` / `KHÔNG_CÓ_DỮ_LIỆU`, số ô ghi và stacktrace lỗi.

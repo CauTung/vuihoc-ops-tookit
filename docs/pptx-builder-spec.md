@@ -10,7 +10,9 @@ Công cụ CLI viết bằng **Python 3 thuần thư viện chuẩn** (`zipfile`
   1. File `.pptx` mẫu tuần (local path hoặc tải về từ Google Drive bằng `gdrive readonly download`).
   2. JSON câu hỏi lấy từ API chỉ đọc: `GET https://api.vuihoc.vn/api/v5/practice/list-question?practiceId=<practiceId>` (đọc qua `chrome-devtools-mcp` trên phiên đã đăng nhập `vuihoc.vn`).
   3. *(Tùy chọn)* `--correct-answers`: chuỗi đáp án đúng (ví dụ `"B,A,C,B,A,B,A,C,D"` hoặc `"1:B,2:A"`) hoặc đường dẫn file chứa chuỗi/JSON đó.
-- **Đầu ra:** File `.pptx` mới trong `output/`.
+- **Đầu ra:**
+  1. `preview`: Bảng Markdown `previewTable` + thống kê cảnh báo (`CÓ_LATEX`, `MISSING_SLIDE`, `ANSWER_INDEX_OUT_OF_RANGE`, `TRUNCATED_ANSWERS`) để client review và xác nhận `OK` trước khi tạo file.
+  2. `build`: File `.pptx` mới trong `output/` kèm kiểm tra toàn vẹn OOXML (`verify_pptx_integrity`).
 
 ## 3. Quy tắc ánh xạ, bố cục & kiểm tra toàn vẹn
 - **Định vị slide & khung đề động:** Tìm động các slide có shape tiêu đề khớp `^Câu\s*([1-9])$`; tự đọc tọa độ khung bảng đề từ slide mẫu để căn chỉnh text/ảnh bên trong.

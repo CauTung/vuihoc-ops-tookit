@@ -70,7 +70,7 @@ test('buildGsheetsBatch skips warning rows by default and supports includeWarnin
     { op: 'write', range: 'RAW!L810', data: [[4.675]] },
   ]);
   assert.equal(safeRes.report[1].skippedDueToWarning, true);
-  assert.ok(safeRes.previewTable.includes('BỎ QUA (THIẾU_LỚP: 999)'));
+  assert.ok(safeRes.previewTable.includes('Tạm giữ lại (Thiếu dữ liệu lớp 999)'));
   assert.equal(safeRes.report[0].displayComma, '4,53');
   assert.equal(safeRes.report[2].displayComma, '4,68');
 
@@ -81,6 +81,6 @@ test('buildGsheetsBatch skips warning rows by default and supports includeWarnin
     { op: 'write', range: 'RAW!L808', data: [[4.65]] },
     { op: 'write', range: 'RAW!L810', data: [[4.675]] },
   ]);
-  assert.ok(forcedRes.previewTable.includes('| 808 | 17/11/2026 | 939 + 942 + 999 | 4.7, 4.6, - | 4,65 | GHI KÈM CẢNH BÁO'));
-  assert.ok(forcedRes.previewTable.includes('| 811 | 18/11/2026 | 999 | - | - | BỎ QUA (THIẾU_LỚP: 999; KHÔNG_CÓ_DỮ_LIỆU) |'));
+  assert.ok(forcedRes.previewTable.includes('| 808 | 17/11/2026 | 939 + 942 + 999 | 4.7, 4.6, - | 4,65 | Điền kèm lưu ý (Thiếu dữ liệu lớp 999)'));
+  assert.ok(forcedRes.previewTable.includes('| 811 | 18/11/2026 | 999 | - | - | Tạm giữ lại (Thiếu dữ liệu lớp 999; Chưa có dữ liệu điểm) |'));
 });

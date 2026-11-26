@@ -8,7 +8,7 @@ import os
 import sys
 
 from html_parser import extract_practice_id, extract_questions_list
-from pptx_updater import build_presentation
+from pptx_updater import build_presentation, preview_presentation
 
 
 def _setup_logger() -> logging.Logger:
@@ -35,6 +35,20 @@ def main(argv=None) -> int:
 
     p_url = sub.add_parser("parse-url", help="Tách practiceId từ URL bài luyện tập vuihoc.vn")
     p_url.add_argument("url", help="URL dạng https://vuihoc.vn/.../luyen-tap-<id>")
+
+    p_preview = sub.add_parser("preview", help="Xem trước bảng đối chiếu slide trước khi xuất .pptx")
+    p_preview.add_argument("--template", required=True, help="Đường dẫn file .pptx mẫu")
+    p_preview.add_argument("--questions", required=True, help="Đường dẫn file JSON từ list-question API")
+    p_preview.add_argument(
+        "--correct-answers",
+        default=None,
+        help='Đáp án đúng (vd "B,A,C,B,A,B,A,C,D" hoặc "1:B,2:A" hoặc đường dẫn file)',
+    )
+    p_preview.add_argument(
+        "--include-q10",
+        action="store_true",
+        help="Bao gồm cả Câu 10 / Câu hỏi phụ trong bảng xem trước",
+    )
 
     p_build = sub.add_parser("build", help="Cập nhật file .pptx mẫu từ JSON câu hỏi")
     p_build.add_argument("--template", required=True, help="Đường dẫn file .pptx mẫu")
@@ -67,6 +81,32 @@ def main(argv=None) -> int:
                     indent=2,
                 )
             )
+            return 0
+
+        if args.command == "preview":
+            logger.info(
+                "preview start template=%s questions=%s include_q10=%s has_correct_answers=%s",
+                args.template,
+                args.questions,
+                args.include_q10,
+                bool(args.correct_answers),
+            )
+            with open(args.questions, "r", encoding="utf-8") as f:
+                payload = json.load(f)
+            raw_questions = extract_questions_list(payload)
+            result = preview_presentation(
+                template_path=args.template,
+                raw_questions=raw_questions,
+                include_q10=args.include_q10,
+                correct_answers=args.correct_answers,
+            )
+            logger.info(
+                "preview done plannedUpdates=%s missingSlides=%s warningsCount=%s",
+                result["plannedUpdates"],
+                result["missingQuestionSlides"],
+                result["warningsCount"],
+            )
+            print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
 
         if args.command == "build":

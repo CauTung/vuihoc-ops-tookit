@@ -101,8 +101,21 @@ export function buildSyncPlan(sheetJson, { fromIso, toIso, overwrite = false } =
   return { pendingRows, skippedInvalid, dateRange };
 }
 
+function formatFriendlyWarning(w) {
+  if (w.startsWith('THIẾU_LỚP:')) {
+    return `Thiếu dữ liệu lớp ${w.slice('THIẾU_LỚP:'.length).trim()}`;
+  }
+  if (w.startsWith('NHIỀU_BUỔI:')) {
+    return `Lớp ${w.slice('NHIỀU_BUỔI:'.length).trim()} có nhiều buổi (đã lấy TB)`;
+  }
+  if (w === 'KHÔNG_CÓ_DỮ_LIỆU') {
+    return 'Chưa có dữ liệu điểm';
+  }
+  return w;
+}
+
 /**
- * Format report rows as a readable Markdown preview table.
+ * Format report rows as a readable Markdown preview table for non-tech users.
  * @param {Array<object>} report
  * @returns {string}
  */
@@ -111,15 +124,16 @@ export function formatPreviewTable(report) {
     return '(Không có dòng nào cần cập nhật)';
   }
   const lines = [
-    '| Dòng | Ngày | Nhóm ID | Điểm từng lớp | TB | Ghi chú |',
+    '| Dòng | Ngày | Nhóm lớp | Điểm từng lớp | Điểm TB | Trạng thái |',
     '|---:|---|---|---|---:|---|',
   ];
   for (const r of report) {
+    const friendly = (r.warnings || []).map(formatFriendlyWarning).join('; ');
     const note = !r.willWrite
-      ? `BỎ QUA (${r.warnings.join('; ') || 'KHÔNG_CÓ_DỮ_LIỆU'})`
+      ? `Tạm giữ lại (${friendly || 'Chưa có dữ liệu điểm'})`
       : r.warnings.length > 0
-        ? `GHI KÈM CẢNH BÁO (${r.warnings.join('; ')})`
-        : 'OK';
+        ? `Điền kèm lưu ý (${friendly})`
+        : 'Sẵn sàng điền';
     lines.push(
       `| ${r.rowNumber} | ${r.date} | ${r.ids.join(' + ')} | ${r.classScoresText} | ${r.displayComma || '-'} | ${note} |`
     );

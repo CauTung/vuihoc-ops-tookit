@@ -17,6 +17,7 @@ from pptx_updater import (
     NS_P,
     build_presentation,
     get_image_size,
+    preview_presentation,
     verify_pptx_integrity,
 )
 
@@ -279,6 +280,38 @@ class TestPptxUpdater(unittest.TestCase):
                 # Should be inside bottom answer box (y ~ 4950000), NOT waiting zone
                 self.assertNotEqual(chk_x, CHECKMARK_WAITING_POS[0])
                 self.assertGreater(chk_y, 4950000)
+
+    def test_preview_presentation_reports_table_and_warnings(self):
+        with tempfile.TemporaryDirectory() as td:
+            tpl_path = os.path.join(td, "tpl.pptx")
+            build_synthetic_template(tpl_path)
+
+            questions = [
+                {
+                    "id": 1,
+                    "raw_content": r"<p>Tính $\frac{1}{2} + 1$</p>",
+                    "answers": [{"content": "1,5"}, {"content": "2"}],
+                },
+                {
+                    "id": 2,
+                    "raw_content": "<p>Audio question</p>",
+                    "file_audio": "https://cdn.example/a.mp3",
+                    "answers": [{"content": "A1"}, {"content": "A2"}],
+                },
+            ]
+
+            prev = preview_presentation(tpl_path, questions, correct_answers="1:D, 2:A")
+            self.assertEqual(prev["templateSlidesTotal"], 3)
+            self.assertEqual(prev["plannedUpdates"], 2)
+            self.assertEqual(prev["warningsCount"], 1)
+            self.assertEqual(prev["slides"][0]["checkmarkMode"], "waiting_zone")
+            self.assertIn("CÓ_LATEX", prev["slides"][0]["warnings"])
+            self.assertIn("ANSWER_INDEX_OUT_OF_RANGE", prev["slides"][0]["warnings"])
+            self.assertEqual(prev["slides"][1]["checkmarkMode"], "placed:A")
+            self.assertIn("| Câu 1 | Slide 1 |", prev["previewTable"])
+            self.assertIn("Để góc chờ (tự kéo)", prev["previewTable"])
+            self.assertIn("Đánh sẵn vào A", prev["previewTable"])
+            self.assertIn("Có công thức toán", prev["previewTable"])
 
 
 if __name__ == "__main__":

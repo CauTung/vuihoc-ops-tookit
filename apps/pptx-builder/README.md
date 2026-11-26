@@ -8,7 +8,13 @@ Công cụ Python 3 thuần thư viện chuẩn (0 dependency ngoài) lấy bộ
    python3 apps/pptx-builder/src/cli.py parse-url "https://vuihoc.vn/toan-lop-0/su-kien-bitu-phieu-luu-ki-1229/luyen-tap-84661"
    ```
 2. Lưu JSON trả về từ `GET https://api.vuihoc.vn/api/v5/practice/list-question?practiceId=<ID>` ra `tmp/questions.json`.
-3. Chạy lắp vào file `.pptx` mẫu (lưu kết quả vào `output/` — đã `.gitignore`):
+3. Chạy bước **xem trước (`preview`)** để duyệt bảng đối chiếu slide, nội dung và cảnh báo trước khi xuất file:
+   ```bash
+   python3 apps/pptx-builder/src/cli.py preview \
+     --template tmp/template.pptx \
+     --questions tmp/questions.json
+   ```
+4. Sau khi rà soát OK, chạy lắp vào file `.pptx` mẫu (lưu kết quả vào `output/` — đã `.gitignore`):
    ```bash
    python3 apps/pptx-builder/src/cli.py build \
      --template tmp/template.pptx \

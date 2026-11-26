@@ -591,6 +591,179 @@ def verify_pptx_integrity(pptx_path: str) -> dict:
     return {"slidesChecked": len(slide_paths), "ok": True}
 
 
+def _truncate_preview(text: str, limit: int = 70) -> str:
+    compact = " / ".join(ln.strip() for ln in (text or "").splitlines() if ln.strip())
+    if len(compact) <= limit:
+        return compact
+    return compact[: max(0, limit - 1)].rstrip() + "…"
+
+
+def _escape_md_cell(text: str) -> str:
+    return (text or "").replace("|", "\\|").replace("\n", " ")
+
+
+def _get_slide_targets(entries: dict[str, bytes]) -> list[str]:
+    pres_root = _parse_xml_preserving_ns(entries["ppt/presentation.xml"])
+    pres_rels = _parse_xml_preserving_ns(entries["ppt/_rels/presentation.xml.rels"])
+
+    rid_to_slide_target = {}
+    for rel in pres_rels:
+        raw_t = rel.attrib["Target"].lstrip("/")
+        norm_t = raw_t if raw_t.startswith("ppt/") else f"ppt/{raw_t}"
+        rid_to_slide_target[rel.attrib["Id"]] = posixpath.normpath(norm_t)
+
+    slide_targets = []
+    for sld in pres_root.findall(f".//{_q(NS_P, 'sldIdLst')}/{_q(NS_P, 'sldId')}"):
+        rid = sld.attrib.get(_q(NS_R, "id"))
+        if rid in rid_to_slide_target:
+            slide_targets.append(rid_to_slide_target[rid])
+    return slide_targets
+
+
+def _resolve_checkmark_mode(ans_idx: int | None, answers_count: int) -> tuple[str, int | None, str | None]:
+    if ans_idx is None:
+        return "waiting_zone", None, None
+    if 0 <= ans_idx < answers_count:
+        return f"placed:{'ABCD'[ans_idx]}", ans_idx, None
+    return "waiting_zone", None, "ANSWER_INDEX_OUT_OF_RANGE"
+
+
+def _friendly_slide_label(slide_path: str | None) -> str:
+    if not slide_path:
+        return "Chưa có"
+    base = posixpath.basename(slide_path)
+    m = re.fullmatch(r"slide(\d+)\.xml", base)
+    return f"Slide {m.group(1)}" if m else base
+
+
+def _friendly_pptx_warning(code: str) -> str:
+    mapping = {
+        "CÓ_LATEX": "Có công thức toán (nên xem lại)",
+        "MISSING_SLIDE": "Thiếu slide trong mẫu",
+        "TRUNCATED_ANSWERS": "Hơn 4 đáp án (chỉ lấy A–D)",
+        "ANSWER_INDEX_OUT_OF_RANGE": "Đáp án vượt quá số ô (để góc chờ)",
+        "KHÔNG_CÓ_ĐÁP_ÁN": "Chưa có phương án trả lời",
+    }
+    return mapping.get(code, code)
+
+
+def format_pptx_preview_table(slides: list[dict]) -> str:
+    """Format dry-run question mapping summary as a friendly Markdown review table for non-tech users."""
+    if not slides:
+        return "(Không tìm thấy câu hỏi nào khớp với file mẫu)"
+    lines = [
+        "| Câu | Vị trí | Nội dung câu hỏi | Các đáp án | Ảnh / Âm thanh | Dấu tích xanh | Lưu ý |",
+        "|---:|---|---|---|---|---|---|",
+    ]
+    for s in slides:
+        qnum = s["questionNumber"]
+        slide_name = _friendly_slide_label(s.get("slide"))
+        q_prev = _escape_md_cell(s.get("questionPreview") or "")
+        ans_prev = _escape_md_cell(s.get("answersPreview") or "-")
+        media_parts = []
+        if s.get("questionImagesCount", 0) > 0:
+            media_parts.append(f"{s['questionImagesCount']} ảnh đề")
+        if s.get("answerImagesCount", 0) > 0:
+            media_parts.append(f"{s['answerImagesCount']} ảnh đáp án")
+        if s.get("hasAudio"):
+            media_parts.append("Có âm thanh")
+        media_txt = ", ".join(media_parts) if media_parts else "Không"
+        chk_mode = s.get("checkmarkMode", "-")
+        if chk_mode == "waiting_zone":
+            chk_txt = "Để góc chờ (tự kéo)"
+        elif chk_mode.startswith("placed:"):
+            chk_txt = f"Đánh sẵn vào {chk_mode.split(':', 1)[1]}"
+        else:
+            chk_txt = chk_mode
+        raw_warnings = s.get("warnings") or []
+        warn_txt = ", ".join(_friendly_pptx_warning(w) for w in raw_warnings) if raw_warnings else "Sẵn sàng"
+        lines.append(
+            f"| Câu {qnum} | {slide_name} | {q_prev} | {ans_prev} | {media_txt} | {chk_txt} | {warn_txt} |"
+        )
+    return "\n".join(lines)
+
+
+def preview_presentation(
+    template_path: str,
+    raw_questions: list[dict],
+    include_q10: bool = False,
+    correct_answers: dict[int, int] | str | None = None,
+) -> dict:
+    """Inspect template + normalized questions without writing `.pptx` so client can review first."""
+    questions = [normalize_question(q) for q in raw_questions]
+    max_q = 10 if include_q10 else 9
+    answer_key = correct_answers if isinstance(correct_answers, dict) else parse_correct_answers(correct_answers)
+
+    with zipfile.ZipFile(template_path, "r") as zin:
+        entries = {name: zin.read(name) for name in zin.namelist()}
+
+    slide_targets = _get_slide_targets(entries)
+    qnum_to_slide: dict[int, str] = {}
+    for target in slide_targets:
+        sroot = _parse_xml_preserving_ns(entries[target])
+        qnum = _find_question_number(sroot, include_q10=include_q10)
+        if qnum is not None and qnum <= max_q and qnum not in qnum_to_slide:
+            qnum_to_slide[qnum] = target
+
+    slides_preview = []
+    missing_slides = []
+    target_count = min(max_q, len(questions))
+
+    for qnum in range(1, target_count + 1):
+        question = questions[qnum - 1]
+        slide_path = qnum_to_slide.get(qnum)
+        raw_answers = question["answers"]
+        answers = raw_answers[:4]
+
+        warnings = []
+        if slide_path is None:
+            warnings.append("MISSING_SLIDE")
+            missing_slides.append(qnum)
+        if question.get("has_latex"):
+            warnings.append("CÓ_LATEX")
+        if len(raw_answers) > 4:
+            warnings.append("TRUNCATED_ANSWERS")
+        if len(answers) == 0:
+            warnings.append("KHÔNG_CÓ_ĐÁP_ÁN")
+
+        chk_mode, _, chk_warn = _resolve_checkmark_mode(answer_key.get(qnum), len(answers))
+        if chk_warn:
+            warnings.append(chk_warn)
+
+        ans_labels = []
+        for idx, ans in enumerate(answers):
+            lbl = "ABCD"[idx]
+            val = _truncate_preview(ans["plain_text"], 22) if ans["plain_text"] else ("[ảnh]" if ans["image_url"] else "-")
+            ans_labels.append(f"{lbl}: {val}")
+
+        slides_preview.append(
+            {
+                "questionNumber": qnum,
+                "slide": slide_path,
+                "questionPreview": _truncate_preview(question["plain_text"], 70),
+                "answersCount": len(answers),
+                "answersPreview": " ; ".join(ans_labels),
+                "questionImagesCount": len(question["images"][:4]),
+                "answerImagesCount": sum(1 for a in answers if a["image_url"]),
+                "hasAudio": bool(question["file_audio"]),
+                "hasLatex": question.get("has_latex", False),
+                "checkmarkMode": chk_mode,
+                "warnings": warnings,
+            }
+        )
+
+    return {
+        "templateSlidesTotal": len(slide_targets),
+        "questionsInApi": len(questions),
+        "plannedUpdates": len(slides_preview) - len(missing_slides),
+        "includeQ10": include_q10,
+        "missingQuestionSlides": missing_slides,
+        "warningsCount": sum(1 for s in slides_preview if s["warnings"]),
+        "previewTable": format_pptx_preview_table(slides_preview),
+        "slides": slides_preview,
+    }
+
+
 def build_presentation(
     template_path: str,
     raw_questions: list[dict],
@@ -610,21 +783,8 @@ def build_presentation(
     with zipfile.ZipFile(template_path, "r") as zin:
         entries = {name: zin.read(name) for name in zin.namelist()}
 
-    pres_root = _parse_xml_preserving_ns(entries["ppt/presentation.xml"])
-    pres_rels = _parse_xml_preserving_ns(entries["ppt/_rels/presentation.xml.rels"])
     ct_root = _parse_xml_preserving_ns(entries["[Content_Types].xml"])
-
-    rid_to_slide_target = {}
-    for rel in pres_rels:
-        raw_t = rel.attrib["Target"].lstrip("/")
-        norm_t = raw_t if raw_t.startswith("ppt/") else f"ppt/{raw_t}"
-        rid_to_slide_target[rel.attrib["Id"]] = posixpath.normpath(norm_t)
-
-    slide_targets = []
-    for sld in pres_root.findall(f".//{_q(NS_P, 'sldIdLst')}/{_q(NS_P, 'sldId')}"):
-        rid = sld.attrib.get(_q(NS_R, "id"))
-        if rid in rid_to_slide_target:
-            slide_targets.append(rid_to_slide_target[rid])
+    slide_targets = _get_slide_targets(entries)
 
     template_speaker = None
     answer_box_media_targets = {}
@@ -927,23 +1087,18 @@ def build_presentation(
             chk_pos = _get_xfrm(checkmark_pic)
             cw = chk_pos[2] if chk_pos else 586529
             ch = chk_pos[3] if chk_pos else 596471
-            ans_idx = answer_key.get(qnum)
-            if ans_idx is not None:
-                if 0 <= ans_idx < len(layout):
-                    bx, by, bcx, bcy = layout[ans_idx]
-                    _set_xfrm(
-                        checkmark_pic,
-                        bx + bcx - cw - 80000,
-                        by + bcy - ch - 80000,
-                    )
-                    checkmark_mode = f"placed:{'ABCD'[ans_idx]}"
-                else:
-                    _set_xfrm(checkmark_pic, CHECKMARK_WAITING_POS[0], CHECKMARK_WAITING_POS[1])
-                    slide_warnings.append("ANSWER_INDEX_OUT_OF_RANGE")
-                    checkmark_mode = "waiting_zone"
+            checkmark_mode, placed_idx, chk_warn = _resolve_checkmark_mode(answer_key.get(qnum), len(layout))
+            if chk_warn:
+                slide_warnings.append(chk_warn)
+            if placed_idx is not None:
+                bx, by, bcx, bcy = layout[placed_idx]
+                _set_xfrm(
+                    checkmark_pic,
+                    bx + bcx - cw - 80000,
+                    by + bcy - ch - 80000,
+                )
             else:
                 _set_xfrm(checkmark_pic, CHECKMARK_WAITING_POS[0], CHECKMARK_WAITING_POS[1])
-                checkmark_mode = "waiting_zone"
             sp_tree.append(checkmark_pic)
 
         entries[target] = _serialize_xml(sroot)
