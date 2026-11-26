@@ -13,12 +13,12 @@ function makeRow(date, id, tb = '') {
 test('buildSyncPlan detects empty TB rows, filters date range, and preserves row numbers', () => {
   const sheet = {
     values: [
-      makeRow('Ngày đánh giá', 'ID', 'TB'), // row 1
-      makeRow('15/11/2026', '946', '4,80'), // row 2 (filled -> skip)
-      makeRow('16/11/2026', '922 + 924 + 926 + 929', ''), // row 3 (pending)
-      makeRow('16/11/2026', '930 + 933 + 943 +  938', '4,60'), // row 4 (filled)
-      makeRow('17/11/2026', '939+ 942 ', ''), // row 5 (pending)
-      makeRow('18/11/2026', '947', ''), // row 6 (outside toIso)
+      makeRow('Ngày đánh giá', 'ID', 'TB'),
+      makeRow('15/11/2026', '946', '4,80'),
+      makeRow('16/11/2026', '922 + 924 + 926 + 929', ''),
+      makeRow('16/11/2026', '930 + 933 + 943 +  938', '4,60'),
+      makeRow('17/11/2026', '939+ 942 ', ''),
+      makeRow('18/11/2026', '947', ''),
     ],
   };
 
@@ -38,12 +38,12 @@ test('buildSyncPlan detects empty TB rows, filters date range, and preserves row
   assert.equal(withOverwrite.pendingRows.length, 2);
 });
 
-test('buildGsheetsBatch generates exact gsheets batch write ops and skips empty data rows', () => {
+test('buildGsheetsBatch skips warning rows by default and supports includeWarnings=true', () => {
   const pendingRows = [
     { rowNumber: 804, date: '16/11/2026', isoDate: '2026-11-16', ids: ['922', '924', '926', '929'] },
-    { rowNumber: 808, date: '17/11/2026', isoDate: '2026-11-17', ids: ['939', '942'] },
+    { rowNumber: 808, date: '17/11/2026', isoDate: '2026-11-17', ids: ['939', '942', '999'] }, // missing 999 -> warning
     { rowNumber: 810, date: '17/11/2026', isoDate: '2026-11-17', ids: ['913', '912', '919', '917'] },
-    { rowNumber: 811, date: '18/11/2026', isoDate: '2026-11-18', ids: ['999'] },
+    { rowNumber: 811, date: '18/11/2026', isoDate: '2026-11-18', ids: ['999'] }, // empty -> no data
   ];
 
   const lessons = {
@@ -63,13 +63,23 @@ test('buildGsheetsBatch generates exact gsheets batch write ops and skips empty 
     },
   };
 
-  const { batchOps, report } = buildGsheetsBatch(pendingRows, lessons);
-  assert.deepEqual(batchOps, [
+  // Default: row 808 (THIẾU_LỚP: 999) held back
+  const safeRes = buildGsheetsBatch(pendingRows, lessons);
+  assert.deepEqual(safeRes.batchOps, [
+    { op: 'write', range: 'RAW!L804', data: [[4.525]] },
+    { op: 'write', range: 'RAW!L810', data: [[4.675]] },
+  ]);
+  assert.equal(safeRes.report[1].skippedDueToWarning, true);
+  assert.ok(safeRes.previewTable.includes('BỎ QUA (THIẾU_LỚP: 999)'));
+  assert.equal(safeRes.report[0].displayComma, '4,53');
+  assert.equal(safeRes.report[2].displayComma, '4,68');
+
+  // With includeWarnings=true: row 808 included, row 811 still excluded (null)
+  const forcedRes = buildGsheetsBatch(pendingRows, lessons, { includeWarnings: true });
+  assert.deepEqual(forcedRes.batchOps, [
     { op: 'write', range: 'RAW!L804', data: [[4.525]] },
     { op: 'write', range: 'RAW!L808', data: [[4.65]] },
     { op: 'write', range: 'RAW!L810', data: [[4.675]] },
   ]);
-  assert.equal(report[0].displayComma, '4,53');
-  assert.equal(report[2].displayComma, '4,68');
-  assert.deepEqual(report[3].warnings, ['THIẾU_LỚP: 999', 'KHÔNG_CÓ_DỮ_LIỆU']);
+  assert.ok(forcedRes.previewTable.includes('GHI KÈM CẢNH BÁO'));
 });

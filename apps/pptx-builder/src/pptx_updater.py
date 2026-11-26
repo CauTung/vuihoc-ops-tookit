@@ -11,7 +11,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-from html_parser import normalize_question
+from html_parser import normalize_question, parse_correct_answers
 
 NS_P = "http://schemas.openxmlformats.org/presentationml/2006/main"
 NS_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -38,6 +38,9 @@ STANDARD_NAMESPACES = {
 
 ANSWER_BOX_MEDIA = {"image31.png", "image32.png", "image33.png", "image34.png"}
 CHECKMARK_MEDIA = {"image35.png"}
+
+DEFAULT_QUESTION_BOARD = (483231, 909636, 8049229, 2179072)
+CHECKMARK_WAITING_POS = (8750000, 4120000)
 
 LAYOUT_4_COMPACT = [
     (940341, 3486495, 3096036, 1080318),
@@ -72,7 +75,7 @@ def _q(ns: str, tag: str) -> str:
 def _parse_xml_preserving_ns(xml_bytes: bytes) -> ET.Element:
     for prefix, uri in STANDARD_NAMESPACES.items():
         ET.register_namespace(prefix, uri)
-    for event, elem in ET.iterparse(io.BytesIO(xml_bytes), events=("start-ns",)):
+    for _, elem in ET.iterparse(io.BytesIO(xml_bytes), events=("start-ns",)):
         prefix, uri = elem
         if prefix:
             ET.register_namespace(prefix, uri)
@@ -88,16 +91,11 @@ def _serialize_xml(root: ET.Element, default_ns: str | None = None) -> bytes:
 
 
 def get_image_size(data: bytes) -> tuple[int, int]:
-    """Read (width, height) from PNG, JPEG, or GIF bytes without mandatory external deps."""
-    # PNG
+    """Read (width, height) from PNG, JPEG, or GIF bytes without external dependencies."""
     if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24:
-        w, h = struct.unpack(">II", data[16:24])
-        return w, h
-    # GIF
+        return struct.unpack(">II", data[16:24])
     if data[:6] in (b"GIF87a", b"GIF89a") and len(data) >= 10:
-        w, h = struct.unpack("<HH", data[6:10])
-        return w, h
-    # JPEG
+        return struct.unpack("<HH", data[6:10])
     if data[:2] == b"\xff\xd8":
         i = 2
         while i + 4 < len(data):
@@ -170,7 +168,7 @@ def _get_xfrm(elem: ET.Element) -> tuple[int, int, int, int] | None:
     )
 
 
-def _set_xfrm(elem: ET.Element, x: int, y: int, cx: int, cy: int) -> None:
+def _set_xfrm(elem: ET.Element, x: int, y: int, cx: int | None = None, cy: int | None = None) -> None:
     xfrm = elem.find(f".//{_q(NS_A, 'xfrm')}")
     if xfrm is None:
         return
@@ -180,8 +178,10 @@ def _set_xfrm(elem: ET.Element, x: int, y: int, cx: int, cy: int) -> None:
         off.attrib["x"] = str(int(x))
         off.attrib["y"] = str(int(y))
     if ext is not None:
-        ext.attrib["cx"] = str(int(cx))
-        ext.attrib["cy"] = str(int(cy))
+        if cx is not None:
+            ext.attrib["cx"] = str(int(cx))
+        if cy is not None:
+            ext.attrib["cy"] = str(int(cy))
 
 
 def _get_pic_embed_rid(pic: ET.Element) -> str | None:
@@ -452,17 +452,51 @@ def _find_question_number(slide_root: ET.Element, include_q10: bool) -> int | No
     return None
 
 
+def _is_question_board_shape(tag: str, rel_basename: str, pos: tuple[int, int, int, int] | None, has_audio: bool) -> bool:
+    if pos is None:
+        return False
+    x, y, cx, cy = pos
+    if x >= 8500000 or cx >= 9000000:
+        return False
+    if tag == "pic" and rel_basename == "image30.png":
+        return True
+    if tag in ("pic", "grpSp") and y < 1100000 and cx > 3000000 and cy > 1800000 and not has_audio:
+        return True
+    return False
+
+
+def _detect_question_board_bounds(sp_tree: ET.Element, rmap: dict[str, str]) -> tuple[int, int, int, int]:
+    boxes = []
+    for child in list(sp_tree):
+        tag = child.tag.split("}")[-1]
+        if tag not in ("pic", "grpSp"):
+            continue
+        pos = _get_xfrm(child)
+        er = _get_pic_embed_rid(child) if tag == "pic" else None
+        base = posixpath.basename(rmap.get(er, "")) if er else ""
+        has_aud = _has_audio_ref(child) if tag == "pic" else False
+        if _is_question_board_shape(tag, base, pos, has_aud):
+            boxes.append(pos)
+
+    if not boxes:
+        return DEFAULT_QUESTION_BOARD
+
+    min_x = min(b[0] for b in boxes)
+    min_y = min(b[1] for b in boxes)
+    max_x = max(b[0] + b[2] for b in boxes)
+    max_y = max(b[1] + b[3] for b in boxes)
+    return min_x, min_y, max_x - min_x, max_y - min_y
+
+
 def _is_preserved_static_pic(name: str, rel_basename: str, pos: tuple[int, int, int, int] | None, has_audio: bool) -> bool:
     if pos is None:
         return True
     x, y, cx, cy = pos
-    if x >= 8500000:
-        return True
-    if cx >= 9000000:
+    if x >= 8500000 or cx >= 9000000:
         return True
     if "logo" in name.lower() or (y < 700000 and cx < 2500000 and x < 2500000):
         return True
-    if rel_basename == "image30.png" or (y < 1100000 and cx > 3000000 and cy > 1800000 and not has_audio):
+    if _is_question_board_shape("pic", rel_basename, pos, has_audio):
         return True
     return False
 
@@ -494,15 +528,60 @@ def _choose_answer_layout(answers: list[dict]) -> list[tuple[int, int, int, int]
     return LAYOUT_4_COMPACT[:count]
 
 
+def verify_pptx_integrity(pptx_path: str) -> dict:
+    """Validate OOXML integrity of every slide in `pptx_path` (no duplicate IDs, broken rels, or orphan timing spids)."""
+    with zipfile.ZipFile(pptx_path, "r") as z:
+        names = set(z.namelist())
+        slide_paths = sorted(n for n in names if re.match(r"ppt/slides/slide\d+\.xml$", n))
+        for s_path in slide_paths:
+            sroot = ET.fromstring(z.read(s_path))
+            ids = [
+                nv.attrib["id"]
+                for nv in sroot.findall(f".//{_q(NS_P, 'cSld')}/{_q(NS_P, 'spTree')}//{_q(NS_P, 'cNvPr')}")
+                if "id" in nv.attrib
+            ]
+            dups = [i for i in set(ids) if ids.count(i) > 1]
+            if dups:
+                raise ValueError(f"Trùng shape ID {dups} trong {s_path}")
+
+            rels_path = s_path.replace("ppt/slides/", "ppt/slides/_rels/") + ".rels"
+            rels = (
+                {el.attrib["Id"]: el.attrib["Target"] for el in ET.fromstring(z.read(rels_path))}
+                if rels_path in names
+                else {}
+            )
+            for el in sroot.iter():
+                for attr in (_q(NS_R, "embed"), _q(NS_R, "link")):
+                    rid = el.attrib.get(attr)
+                    if rid:
+                        tgt = rels.get(rid)
+                        if not tgt or posixpath.normpath(posixpath.join("ppt/slides", tgt)) not in names:
+                            raise ValueError(f"Liên kết {rid} -> {tgt!r} bị hỏng trong {s_path}")
+
+            spid_set = set(ids)
+            for sp_tgt in sroot.findall(f".//{_q(NS_P, 'timing')}//{_q(NS_P, 'spTgt')}"):
+                spid = sp_tgt.attrib.get("spid")
+                if spid and spid not in spid_set:
+                    raise ValueError(f"Timing spTgt spid={spid!r} không tồn tại trong {s_path}")
+
+    return {"slidesChecked": len(slide_paths), "ok": True}
+
+
 def build_presentation(
     template_path: str,
     raw_questions: list[dict],
     output_path: str,
     include_q10: bool = False,
+    correct_answers: dict[int, int] | str | None = None,
 ) -> dict:
     """Update question slides 1..9 (optionally 10) in `template_path` and write `output_path`."""
     questions = [normalize_question(q) for q in raw_questions]
     max_q = 10 if include_q10 else 9
+
+    if isinstance(correct_answers, dict):
+        answer_key = correct_answers
+    else:
+        answer_key = parse_correct_answers(correct_answers)
 
     with zipfile.ZipFile(template_path, "r") as zin:
         entries = {name: zin.read(name) for name in zin.namelist()}
@@ -522,7 +601,6 @@ def build_presentation(
         if rid in rid_to_slide_target:
             slide_targets.append(rid_to_slide_target[rid])
 
-    # Pre-scan for a reusable speaker icon & answer box template across slides
     template_speaker = None
     answer_box_media_targets = {}
     for target in slide_targets:
@@ -571,6 +649,9 @@ def build_presentation(
 
         question = questions[qnum - 1]
         updated_q_nums.add(qnum)
+        slide_warnings = []
+        if question.get("has_latex"):
+            slide_warnings.append("CÓ_LATEX")
 
         rels_path = target.replace("ppt/slides/", "ppt/slides/_rels/") + ".rels"
         if rels_path in entries:
@@ -580,6 +661,7 @@ def build_presentation(
 
         rmap = {r.attrib["Id"]: r.attrib["Target"] for r in srels}
         sp_tree = sroot.find(f".//{_q(NS_P, 'cSld')}/{_q(NS_P, 'spTree')}")
+        board_x, board_y, board_cx, board_cy = _detect_question_board_bounds(sp_tree, rmap)
 
         answer_pics = []
         checkmark_pic = None
@@ -642,45 +724,64 @@ def build_presentation(
         # Compute next_id BEFORE removing checkmark_pic so its id is never reused
         next_id = _next_shape_id(sp_tree, sroot)
 
-        # Remove checkmark temporarily to re-append at the end (top z-order)
         if checkmark_pic is not None and checkmark_pic in list(sp_tree):
             sp_tree.remove(checkmark_pic)
 
-        # 1. Question text + optional question image
-        has_q_img = len(question["images"]) > 0
+        # 1. Question text + optional 1 or more question images inside detected question board
+        q_imgs = question["images"]
+        has_q_img = len(q_imgs) > 0
         q_font = _choose_question_font_size(question["plain_text"], has_q_img)
+        pad_x = max(250000, int(board_cx * 0.04))
+        text_x = board_x + pad_x
+        text_cx = max(2000000, board_cx - 2 * pad_x)
+        text_top = board_y + 240000
+
         if has_q_img:
+            text_cy = max(560000, int(board_cy * 0.30))
             q_tb = _make_textbox(
                 next_id,
                 f"Question Text Q{qnum}",
-                800000,
-                1120000,
-                7400000,
-                620000,
+                text_x,
+                text_top,
+                text_cx,
+                text_cy,
                 question["paragraphs"],
                 q_font,
             )
             next_id += 1
             sp_tree.append(q_tb)
 
-            img_bytes, img_ext = fetch_media(question["images"][0], media_cache)
-            _ensure_content_type(ct_root, img_ext)
-            media_zip_path = alloc_media_path(f"q{qnum}_img", img_ext)
-            entries[media_zip_path] = img_bytes
-            img_rid = _add_relationship(srels, REL_TYPE_IMAGE, f"../media/{posixpath.basename(media_zip_path)}")
-            iw, ih = get_image_size(img_bytes)
-            ix, iy, icx, icy = _fit_box(iw, ih, 2100000, 1740000, 4800000, 1420000)
-            q_pic = _make_picture(next_id, f"Question Image Q{qnum}", img_rid, ix, iy, icx, icy)
-            next_id += 1
-            sp_tree.append(q_pic)
+            img_area_y = text_top + text_cy + 40000
+            img_area_cy = max(900000, (board_y + board_cy) - img_area_y + 180000)
+            imgs_to_embed = q_imgs[:4]
+            slot_gap = 120000
+            slot_cx = (text_cx - slot_gap * (len(imgs_to_embed) - 1)) // len(imgs_to_embed)
+
+            for img_idx, img_url in enumerate(imgs_to_embed):
+                img_bytes, img_ext = fetch_media(img_url, media_cache)
+                _ensure_content_type(ct_root, img_ext)
+                media_zip_path = alloc_media_path(f"q{qnum}_img", img_ext)
+                entries[media_zip_path] = img_bytes
+                img_rid = _add_relationship(
+                    srels, REL_TYPE_IMAGE, f"../media/{posixpath.basename(media_zip_path)}"
+                )
+                iw, ih = get_image_size(img_bytes)
+                slot_x = text_x + img_idx * (slot_cx + slot_gap)
+                ix, iy, icx, icy = _fit_box(iw, ih, slot_x, img_area_y, slot_cx, img_area_cy)
+                q_pic = _make_picture(
+                    next_id, f"Question Image Q{qnum}_{img_idx + 1}", img_rid, ix, iy, icx, icy
+                )
+                next_id += 1
+                sp_tree.append(q_pic)
         else:
+            text_cy = max(1200000, board_cy - 380000)
             q_tb = _make_textbox(
                 next_id,
                 f"Question Text Q{qnum}",
-                760000,
-                1280000,
-                7500000,
-                1650000,
+                text_x,
+                board_y + 340000,
+                text_cx,
+                text_cy,
                 question["paragraphs"],
                 q_font,
             )
@@ -731,7 +832,6 @@ def build_presentation(
         layout = _choose_answer_layout(answers)
         ordered_box_names = ["image31.png", "image32.png", "image33.png", "image34.png"]
 
-        # Remove all existing answer background boxes; we'll re-add exact count cleanly
         for _, _, pic_el, _ in answer_pics:
             if pic_el in list(sp_tree):
                 sp_tree.remove(pic_el)
@@ -768,33 +868,57 @@ def build_presentation(
                 _ensure_content_type(ct_root, a_ext)
                 a_zip_path = alloc_media_path(f"q{qnum}_a{idx+1}", a_ext)
                 entries[a_zip_path] = a_bytes
-                a_rid = _add_relationship(srels, REL_TYPE_IMAGE, f"../media/{posixpath.basename(a_zip_path)}")
+                a_rid = _add_relationship(
+                    srels, REL_TYPE_IMAGE, f"../media/{posixpath.basename(a_zip_path)}"
+                )
                 aw, ah = get_image_size(a_bytes)
-                pad_x = int(bcx * 0.14)
-                pad_y = int(bcy * 0.12)
-                ax, ay, acx, acy = _fit_box(aw, ah, bx + pad_x, by + pad_y, bcx - 2 * pad_x, bcy - 2 * pad_y)
+                a_pad_x = int(bcx * 0.14)
+                a_pad_y = int(bcy * 0.12)
+                ax, ay, acx, acy = _fit_box(aw, ah, bx + a_pad_x, by + a_pad_y, bcx - 2 * a_pad_x, bcy - 2 * a_pad_y)
                 a_pic = _make_picture(next_id, f"Answer Image Q{qnum}_{idx+1}", a_rid, ax, ay, acx, acy)
                 next_id += 1
                 sp_tree.append(a_pic)
 
             if ans["plain_text"]:
-                pad_x = int(bcx * 0.14)
-                pad_y = int(bcy * 0.14)
+                a_pad_x = int(bcx * 0.14)
+                a_pad_y = int(bcy * 0.14)
                 a_font = _choose_answer_font_size(ans["plain_text"])
                 a_tb = _make_textbox(
                     next_id,
                     f"Answer Text Q{qnum}_{idx+1}",
-                    bx + pad_x,
-                    by + pad_y,
-                    bcx - 2 * pad_x,
-                    bcy - 2 * pad_y,
+                    bx + a_pad_x,
+                    by + a_pad_y,
+                    bcx - 2 * a_pad_x,
+                    bcy - 2 * a_pad_y,
                     ans["paragraphs"],
                     a_font,
                 )
                 next_id += 1
                 sp_tree.append(a_tb)
 
+        # 4. Checkmark positioning: either explicit answer key or waiting zone outside 4 boxes
+        checkmark_mode = "none"
         if checkmark_pic is not None:
+            chk_pos = _get_xfrm(checkmark_pic)
+            cw = chk_pos[2] if chk_pos else 586529
+            ch = chk_pos[3] if chk_pos else 596471
+            ans_idx = answer_key.get(qnum)
+            if ans_idx is not None:
+                if 0 <= ans_idx < len(layout):
+                    bx, by, bcx, bcy = layout[ans_idx]
+                    _set_xfrm(
+                        checkmark_pic,
+                        bx + bcx - cw - 80000,
+                        by + bcy - ch - 80000,
+                    )
+                    checkmark_mode = f"placed:{'ABCD'[ans_idx]}"
+                else:
+                    _set_xfrm(checkmark_pic, CHECKMARK_WAITING_POS[0], CHECKMARK_WAITING_POS[1])
+                    slide_warnings.append("ANSWER_INDEX_OUT_OF_RANGE")
+                    checkmark_mode = "waiting_zone"
+            else:
+                _set_xfrm(checkmark_pic, CHECKMARK_WAITING_POS[0], CHECKMARK_WAITING_POS[1])
+                checkmark_mode = "waiting_zone"
             sp_tree.append(checkmark_pic)
 
         entries[target] = _serialize_xml(sroot)
@@ -805,9 +929,13 @@ def build_presentation(
                 "questionNumber": qnum,
                 "slide": target,
                 "answersCount": len(answers),
+                "questionImagesCount": len(q_imgs[:4]),
                 "hasQuestionImage": has_q_img,
                 "answerImagesCount": sum(1 for a in answers if a["image_url"]),
                 "hasAudio": audio_embedded,
+                "hasLatex": question.get("has_latex", False),
+                "checkmarkMode": checkmark_mode,
+                "warnings": slide_warnings,
             }
         )
 
@@ -820,6 +948,8 @@ def build_presentation(
         for name, content in entries.items():
             zout.writestr(name, content)
 
+    integrity = verify_pptx_integrity(output_path)
+
     expected_nums = set(range(1, min(max_q, len(questions)) + 1))
     missing_slides = sorted(expected_nums - updated_q_nums)
 
@@ -827,5 +957,6 @@ def build_presentation(
         "outputPath": os.path.abspath(output_path),
         "updatedSlides": len(report),
         "missingQuestionSlides": missing_slides,
+        "integrity": integrity,
         "slides": report,
     }

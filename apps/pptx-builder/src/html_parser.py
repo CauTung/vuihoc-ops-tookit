@@ -1,8 +1,66 @@
-"""HTML & question payload normalization utilities for vuihoc.vn practice items."""
+"""HTML, LaTeX, answer-key & question payload normalization for vuihoc.vn practice items."""
 
 from html import unescape
 from html.parser import HTMLParser
+import os
 import re
+
+LATEX_TOKEN_RE = re.compile(
+    r"(\$\$?|\\\[|\\\]|\\\(|\\\)|\\(?:frac|times|div|cdot|pm|le|leq|ge|geq|ne|neq|approx|sqrt|left|right|text|mathrm|circ|degree)\b|\^\{?\d+\}?)"
+)
+
+SUPERSCRIPT_DIGITS = str.maketrans("0123456789+-()", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁽⁾")
+
+
+def _clean_latex_in_text(text: str) -> tuple[str, bool]:
+    """Convert common inline math LaTeX tokens to readable Unicode while flagging presence."""
+    if not text:
+        return text, False
+
+    has_latex = bool(LATEX_TOKEN_RE.search(text))
+    if not has_latex:
+        return text, False
+
+    s = text
+    # Strip math delimiters
+    s = re.sub(r"\$\$|\$|\\\[|\\\]|\\\(|\\\)", "", s)
+    # Remove \left and \right sizing prefixes
+    s = re.sub(r"\\(?:left|right)\b", "", s)
+    # Unwrap \text{...} / \mathrm{...}
+    s = re.sub(r"\\(?:text|mathrm)\{([^{}]*)\}", r"\1", s)
+    # Convert simple fractions \frac{a}{b} -> a/b (iteratively for nested simple cases)
+    for _ in range(3):
+        next_s = re.sub(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", r"\1/\2", s)
+        if next_s == s:
+            break
+        s = next_s
+    # Convert \sqrt{x} -> √(x)
+    s = re.sub(r"\\sqrt\{([^{}]+)\}", r"√(\1)", s)
+
+    replacements = [
+        (r"\\times\b", "×"),
+        (r"\\div\b", "÷"),
+        (r"\\cdot\b", "·"),
+        (r"\\pm\b", "±"),
+        (r"\\leq?\b", "≤"),
+        (r"\\geq?\b", "≥"),
+        (r"\\neq?\b", "≠"),
+        (r"\\approx\b", "≈"),
+        (r"\\degree\b", "°"),
+        (r"\^\{\\circ\}|\^\\circ", "°"),
+    ]
+    for pattern, repl in replacements:
+        s = re.sub(pattern, repl, s)
+
+    # Convert simple exponents ^2, ^{10} -> superscripts
+    s = re.sub(
+        r"\^\{?([0-9+\-()]+)\}?",
+        lambda m: m.group(1).translate(SUPERSCRIPT_DIGITS),
+        s,
+    )
+    # Collapse excess spaces introduced by stripped tokens
+    s = re.sub(r" {2,}", " ", s)
+    return s, True
 
 
 class _RichTextParser(HTMLParser):
@@ -69,12 +127,10 @@ class _RichTextParser(HTMLParser):
             self._new_paragraph()
 
     def handle_data(self, data: str) -> None:
-        # Ignore raw indentation newlines between HTML block tags when paragraph is empty
         parts = data.split("\n")
         for idx, part in enumerate(parts):
-            if idx > 0:
-                if self.paragraphs and self.paragraphs[-1]:
-                    self._new_paragraph()
+            if idx > 0 and self.paragraphs and self.paragraphs[-1]:
+                self._new_paragraph()
             stripped = part if part.strip() else (" " if self.paragraphs and self.paragraphs[-1] else "")
             if stripped:
                 self._push_text(stripped)
@@ -86,35 +142,51 @@ class _RichTextParser(HTMLParser):
         self._push_text(unescape(f"&#{name};"))
 
 
-def parse_rich_html(raw_html: str | None, fallback_text: str | None = "") -> dict:
-    """Parse HTML string into styled paragraphs and extracted image URLs."""
+def parse_rich_html(
+    raw_html: str | None,
+    fallback_text: str | None = "",
+    clean_latex: bool = True,
+) -> dict:
+    """Parse HTML string into styled paragraphs, extracted image URLs, and LaTeX flag."""
     source = (raw_html or "").strip()
     if not source:
         source = (fallback_text or "").strip()
     if not source:
-        return {"paragraphs": [], "images": [], "plain_text": ""}
+        return {"paragraphs": [], "images": [], "plain_text": "", "has_latex": False}
 
-    # Plain multiline text without tags
     if "<" not in source and "&" not in source:
         lines = [ln.strip() for ln in source.splitlines() if ln.strip()]
-        paragraphs = [[{"text": ln, "bold": False, "italic": False, "underline": False}] for ln in lines]
+        has_latex = False
+        paragraphs = []
+        for ln in lines:
+            text_val, found = _clean_latex_in_text(ln) if clean_latex else (ln, False)
+            has_latex = has_latex or found
+            paragraphs.append([{"text": text_val, "bold": False, "italic": False, "underline": False}])
         return {
             "paragraphs": paragraphs,
             "images": [],
-            "plain_text": "\n".join(lines),
+            "plain_text": "\n".join("".join(r["text"] for r in p) for p in paragraphs),
+            "has_latex": has_latex,
         }
 
     parser = _RichTextParser()
     parser.feed(source)
     parser.close()
 
+    has_latex = False
     paragraphs = []
     for p in parser.paragraphs:
         joined = "".join(r["text"] for r in p).strip()
         if not joined:
             continue
-        # Trim outer whitespace on first/last run of paragraph
-        runs = [dict(r) for r in p]
+        runs = []
+        for r in p:
+            run_copy = dict(r)
+            if clean_latex:
+                cleaned_t, found = _clean_latex_in_text(run_copy["text"])
+                run_copy["text"] = cleaned_t
+                has_latex = has_latex or found
+            runs.append(run_copy)
         runs[0]["text"] = runs[0]["text"].lstrip()
         runs[-1]["text"] = runs[-1]["text"].rstrip()
         runs = [r for r in runs if r["text"]]
@@ -122,7 +194,12 @@ def parse_rich_html(raw_html: str | None, fallback_text: str | None = "") -> dic
             paragraphs.append(runs)
 
     plain_text = "\n".join("".join(r["text"] for r in p) for p in paragraphs)
-    return {"paragraphs": paragraphs, "images": parser.images, "plain_text": plain_text}
+    return {
+        "paragraphs": paragraphs,
+        "images": parser.images,
+        "plain_text": plain_text,
+        "has_latex": has_latex,
+    }
 
 
 def extract_practice_id(url_or_id: str) -> str:
@@ -149,6 +226,56 @@ def extract_questions_list(payload) -> list[dict]:
     raise ValueError("JSON câu hỏi không đúng định dạng (cần list_question).")
 
 
+def _letter_to_index(tok: str) -> int:
+    t = tok.strip().upper()
+    mapping = {"A": 0, "B": 1, "C": 2, "D": 3, "1": 0, "2": 1, "3": 2, "4": 3}
+    if t not in mapping:
+        raise ValueError(f"Đáp án không hợp lệ: {tok!r} (chỉ hỗ trợ A/B/C/D hoặc 1/2/3/4)")
+    return mapping[t]
+
+
+def parse_correct_answers(spec: str | None) -> dict[int, int]:
+    """Parse '--correct-answers' string or file path into {questionNumber: 0-based answerIndex}."""
+    if not spec or not str(spec).strip():
+        return {}
+
+    raw = str(spec).strip()
+    if os.path.isfile(raw):
+        with open(raw, "r", encoding="utf-8") as f:
+            raw = f.read().strip()
+
+    if not raw:
+        return {}
+
+    if raw.startswith("{") or raw.startswith("["):
+        import json
+
+        data = json.loads(raw)
+        if isinstance(data, list):
+            return {idx + 1: _letter_to_index(str(v)) for idx, v in enumerate(data) if str(v).strip()}
+        if isinstance(data, dict):
+            return {int(k): _letter_to_index(str(v)) for k, v in data.items() if str(v).strip()}
+
+    tokens = [t.strip() for t in re.split(r"[,;\n]+", raw) if t.strip()]
+    result: dict[int, int] = {}
+    positional_idx = 1
+    for tok in tokens:
+        m = re.fullmatch(r"(\d+)\s*[:=]\s*([A-Da-d1-4])", tok)
+        if m:
+            result[int(m.group(1))] = _letter_to_index(m.group(2))
+        else:
+            # Also support whitespace-separated tokens like "B A C"
+            sub_tokens = [s for s in tok.split() if s]
+            for st in sub_tokens:
+                m_sub = re.fullmatch(r"(\d+)\s*[:=]\s*([A-Da-d1-4])", st)
+                if m_sub:
+                    result[int(m_sub.group(1))] = _letter_to_index(m_sub.group(2))
+                else:
+                    result[positional_idx] = _letter_to_index(st)
+                    positional_idx += 1
+    return result
+
+
 def normalize_question(raw_q: dict) -> dict:
     """Normalize a single question object from `api.vuihoc.vn`."""
     parsed_q = parse_rich_html(raw_q.get("raw_content"), raw_q.get("content_text"))
@@ -167,9 +294,12 @@ def normalize_question(raw_q: dict) -> dict:
             seen.add(url)
             images.append(url)
 
+    has_latex = bool(raw_q.get("is_latex")) or parsed_q["has_latex"]
+
     answers = []
     for raw_a in raw_q.get("answers") or []:
         parsed_a = parse_rich_html(raw_a.get("raw_content"), raw_a.get("content"))
+        has_latex = has_latex or parsed_a["has_latex"]
         ans_img = (raw_a.get("answer_image_url") or "").strip()
         if not ans_img and parsed_a["images"]:
             ans_img = parsed_a["images"][0]
@@ -188,5 +318,6 @@ def normalize_question(raw_q: dict) -> dict:
         "plain_text": parsed_q["plain_text"],
         "images": images,
         "file_audio": (raw_q.get("file_audio") or "").strip(),
+        "has_latex": has_latex,
         "answers": answers,
     }

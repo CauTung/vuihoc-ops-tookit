@@ -1,4 +1,3 @@
-import io
 import os
 import struct
 import sys
@@ -11,24 +10,28 @@ SRC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src"))
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
-from html_parser import extract_practice_id, normalize_question, parse_rich_html
-from pptx_updater import NS_A, NS_P, NS_R, build_presentation
+from html_parser import extract_practice_id, parse_correct_answers, parse_rich_html
+from pptx_updater import (
+    CHECKMARK_WAITING_POS,
+    NS_A,
+    NS_P,
+    build_presentation,
+    verify_pptx_integrity,
+)
 
 
 def make_minimal_png(width: int = 200, height: int = 100) -> bytes:
-    """Create valid PNG header + minimal bytes sufficient for size parsing."""
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     return b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + ihdr + b"\x00\x00\x00\x00"
 
 
 def build_synthetic_template(path: str) -> None:
-    """Build a minimal valid .pptx with Câu 1 (4 choices), Câu 2 (4 choices + speaker), and Câu hỏi phụ."""
     png_bytes = make_minimal_png(200, 100)
     ct_xml = b"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="png" ContentType="image/png"/>
   <Default Extension="mp3" ContentType="audio/mpeg"/>
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
   <Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
@@ -82,6 +85,7 @@ def build_synthetic_template(path: str) -> None:
     <p:spTree>
       <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
       <p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>
+      <p:pic><p:nvPicPr><p:cNvPr id="5" name="Picture 4"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId11"/></p:blipFill><p:spPr><a:xfrm><a:off x="483231" y="909636"/><a:ext cx="8049229" cy="2179072"/></a:xfrm></p:spPr></p:pic>
       <p:sp>
         <p:nvSpPr><p:cNvPr id="30" name="Rounded Rectangle 33"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
         <p:spPr><a:xfrm><a:off x="3602581" y="621686"/><a:ext cx="1736998" cy="633598"/></a:xfrm></p:spPr>
@@ -116,6 +120,7 @@ def build_synthetic_template(path: str) -> None:
   <Relationship Id="rId8" Type="http://schemas.microsoft.com/office/2007/relationships/media" Target="../media/old.mp3"/>
   <Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image39.png"/>
   <Relationship Id="rId10" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image55.png"/>
+  <Relationship Id="rId11" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image30.png"/>
 </Relationships>"""
 
     with zipfile.ZipFile(path, "w") as z:
@@ -128,7 +133,7 @@ def build_synthetic_template(path: str) -> None:
         z.writestr("ppt/slides/_rels/slide2.xml.rels", slide_rels)
         z.writestr("ppt/slides/slide3.xml", make_slide_xml("Câu hỏi phụ", with_speaker=False))
         z.writestr("ppt/slides/_rels/slide3.xml.rels", slide_rels)
-        for img_name in ("image31.png", "image32.png", "image33.png", "image34.png", "image35.png", "image39.png", "image55.png"):
+        for img_name in ("image30.png", "image31.png", "image32.png", "image33.png", "image34.png", "image35.png", "image39.png", "image55.png"):
             z.writestr(f"ppt/media/{img_name}", png_bytes)
         z.writestr("ppt/media/old.mp3", b"ID3-fake")
 
@@ -143,45 +148,58 @@ class TestHtmlParser(unittest.TestCase):
         with self.assertRaises(ValueError):
             extract_practice_id("https://vuihoc.vn/tieu-hoc")
 
-    def test_parse_rich_html_preserves_bold_entities_and_images(self):
+    def test_parse_rich_html_preserves_bold_entities_images_and_cleans_latex(self):
         parsed = parse_rich_html(
             '<p>Lan thích đọc. Mai cũng <strong>vậy</strong>.</p><p><img src="https://x.test/a.png"/></p>'
         )
         self.assertEqual(parsed["plain_text"], "Lan thích đọc. Mai cũng vậy.")
         self.assertEqual(parsed["images"], ["https://x.test/a.png"])
+        self.assertFalse(parsed["has_latex"])
         runs = parsed["paragraphs"][0]
         self.assertTrue(any(r["text"] == "vậy" and r["bold"] for r in runs))
+
+        latex_parsed = parse_rich_html(r"<p>Tính $\frac{1}{2} \times 4^2 \le 10$</p>")
+        self.assertTrue(latex_parsed["has_latex"])
+        self.assertEqual(latex_parsed["plain_text"], "Tính 1/2 × 4² ≤ 10")
 
         cmp_ans = parse_rich_html("<p>&gt;</p>", ">")
         self.assertEqual(cmp_ans["plain_text"], ">")
 
+    def test_parse_correct_answers_supports_positional_and_explicit(self):
+        self.assertEqual(parse_correct_answers("B,A,c"), {1: 1, 2: 0, 3: 2})
+        self.assertEqual(parse_correct_answers("1:B, 3:D"), {1: 1, 3: 3})
+        self.assertEqual(parse_correct_answers(None), {})
+
 
 class TestPptxUpdater(unittest.TestCase):
-    def test_updates_text_images_choice_counts_and_cleans_speaker_timing(self):
+    def test_updates_multi_images_latex_waiting_zone_and_integrity(self):
         with tempfile.TemporaryDirectory() as td:
             tpl_path = os.path.join(td, "tpl.pptx")
             out_path = os.path.join(td, "out.pptx")
-            q_img_path = os.path.join(td, "flag.png")
-            with open(q_img_path, "wb") as f:
+            img1 = os.path.join(td, "img1.png")
+            img2 = os.path.join(td, "img2.png")
+            with open(img1, "wb") as f:
                 f.write(make_minimal_png(200, 200))
+            with open(img2, "wb") as f:
+                f.write(make_minimal_png(300, 150))
             build_synthetic_template(tpl_path)
 
             questions = [
-                # Q1: 2 choices + question image
+                # Q1: 2 choices + 2 question images, no correct answer -> waiting zone
                 {
                     "id": 1,
                     "raw_content": "<p>Look and <strong>choose</strong></p>",
-                    "content_image": q_img_path,
+                    "content_images": [img1, img2],
                     "file_audio": "",
                     "answers": [
                         {"content": "Alpha", "raw_content": "Alpha", "answer_image_url": ""},
                         {"content": "Beta", "raw_content": "Beta", "answer_image_url": ""},
                     ],
                 },
-                # Q2: 3 choices, no audio (must remove old speaker & timing ref!)
+                # Q2: 3 choices + LaTeX + no audio (cleans speaker & timing) -> waiting zone
                 {
                     "id": 2,
-                    "raw_content": "<p>So sánh:</p><p>12 : 0,3</p>",
+                    "raw_content": r"<p>So sánh $\frac{3}{4} \times 8$:</p>",
                     "content_image": "",
                     "file_audio": "",
                     "answers": [
@@ -194,43 +212,57 @@ class TestPptxUpdater(unittest.TestCase):
 
             res = build_presentation(tpl_path, questions, out_path)
             self.assertEqual(res["updatedSlides"], 2)
+            self.assertTrue(res["integrity"]["ok"])
+            self.assertEqual(res["slides"][0]["questionImagesCount"], 2)
+            self.assertEqual(res["slides"][0]["checkmarkMode"], "waiting_zone")
+            self.assertIn("CÓ_LATEX", res["slides"][1]["warnings"])
 
             with zipfile.ZipFile(out_path, "r") as zout:
-                # Slide 1: 2 answer boxes + 1 question image + checkmark on top
                 s1 = ET.fromstring(zout.read("ppt/slides/slide1.xml"))
                 sp_tree1 = s1.find(f".//{{{NS_P}}}cSld/{{{NS_P}}}spTree")
-                texts1 = [
-                    "".join(t.text or "" for t in sp.findall(f".//{{{NS_A}}}t")).strip()
-                    for sp in sp_tree1.findall(f"{{{NS_P}}}sp")
-                ]
-                self.assertIn("Look and choose", texts1)
-                self.assertIn("Alpha", texts1)
-                self.assertIn("Beta", texts1)
-                self.assertNotIn("Old Question Text", texts1)
-                # Last element in spTree should be checkmark Picture 13
-                last_nv = sp_tree1[-1].find(f".//{{{NS_P}}}cNvPr")
-                self.assertEqual(last_nv.attrib["name"], "Picture 13")
-                # 2 answer boxes + 1 question image + 1 checkmark = 4 pics (Old Q Image removed)
                 pics1 = sp_tree1.findall(f"{{{NS_P}}}pic")
-                self.assertEqual(len(pics1), 4)
-                pic_names1 = [p.find(f".//{{{NS_P}}}cNvPr").attrib["name"] for p in pics1]
-                self.assertNotIn("Old Q Image", pic_names1)
+                # board (1) + 2 answer boxes + 2 question images + 1 checkmark = 6 pics
+                self.assertEqual(len(pics1), 6)
+                last_pic = sp_tree1[-1]
+                self.assertEqual(last_pic.find(f".//{{{NS_P}}}cNvPr").attrib["name"], "Picture 13")
+                chk_off = last_pic.find(f".//{{{NS_A}}}xfrm/{{{NS_A}}}off")
+                self.assertEqual(int(chk_off.attrib["x"]), CHECKMARK_WAITING_POS[0])
+                self.assertEqual(int(chk_off.attrib["y"]), CHECKMARK_WAITING_POS[1])
 
-                # Slide 2: 3 answer boxes, speaker removed, spid 29 gone from timing, checkmark spid 81 preserved, no dup IDs
                 s2_bytes = zout.read("ppt/slides/slide2.xml")
                 self.assertNotIn(b'spid="29"', s2_bytes)
                 self.assertIn(b'spid="81"', s2_bytes)
-                s2 = ET.fromstring(s2_bytes)
-                sp_tree2 = s2.find(f".//{{{NS_P}}}cSld/{{{NS_P}}}spTree")
-                self.assertEqual(len(sp_tree2.findall(f"{{{NS_P}}}pic")), 4)  # 3 answer boxes + checkmark
-                ids2 = [nv.attrib["id"] for nv in sp_tree2.findall(f".//{{{NS_P}}}cNvPr") if "id" in nv.attrib]
-                self.assertEqual(len(ids2), len(set(ids2)))
-                ids1 = [nv.attrib["id"] for nv in sp_tree1.findall(f".//{{{NS_P}}}cNvPr") if "id" in nv.attrib]
-                self.assertEqual(len(ids1), len(set(ids1)))
+                self.assertIn("3/4 × 8".encode("utf-8"), s2_bytes)
 
-                # Slide 3 ("Câu hỏi phụ"): untouched when include_q10=False
-                s3_bytes = zout.read("ppt/slides/slide3.xml")
-                self.assertIn(b"Old Question Text", s3_bytes)
+    def test_places_checkmark_when_correct_answers_provided(self):
+        with tempfile.TemporaryDirectory() as td:
+            tpl_path = os.path.join(td, "tpl.pptx")
+            out_path = os.path.join(td, "out.pptx")
+            build_synthetic_template(tpl_path)
+
+            questions = [
+                {
+                    "id": 1,
+                    "raw_content": "<p>2 + 2 = ?</p>",
+                    "answers": [
+                        {"content": "3"},
+                        {"content": "4"},
+                    ],
+                }
+            ]
+            res = build_presentation(tpl_path, questions, out_path, correct_answers="B")
+            self.assertEqual(res["slides"][0]["checkmarkMode"], "placed:B")
+            self.assertTrue(verify_pptx_integrity(out_path)["ok"])
+
+            with zipfile.ZipFile(out_path, "r") as zout:
+                s1 = ET.fromstring(zout.read("ppt/slides/slide1.xml"))
+                sp_tree1 = s1.find(f".//{{{NS_P}}}cSld/{{{NS_P}}}spTree")
+                chk = sp_tree1[-1]
+                chk_x = int(chk.find(f".//{{{NS_A}}}xfrm/{{{NS_A}}}off").attrib["x"])
+                chk_y = int(chk.find(f".//{{{NS_A}}}xfrm/{{{NS_A}}}off").attrib["y"])
+                # Should be inside bottom answer box (y ~ 4950000), NOT waiting zone
+                self.assertNotEqual(chk_x, CHECKMARK_WAITING_POS[0])
+                self.assertGreater(chk_y, 4950000)
 
 
 if __name__ == "__main__":

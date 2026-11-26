@@ -102,9 +102,42 @@ export function buildSyncPlan(sheetJson, { fromIso, toIso, overwrite = false } =
 }
 
 /**
- * Calculate TB for pending rows and output `gsheets mutate batch` operations.
+ * Format report rows as a readable Markdown preview table.
+ * @param {Array<object>} report
+ * @returns {string}
  */
-export function buildGsheetsBatch(pendingRows, lessonsJson, sheetName = 'RAW') {
+export function formatPreviewTable(report) {
+  if (!report || report.length === 0) {
+    return '(Không có dòng nào cần cập nhật)';
+  }
+  const lines = [
+    '| Dòng | Ngày | Nhóm ID | Điểm từng lớp | TB | Ghi chú |',
+    '|---:|---|---|---|---:|---|',
+  ];
+  for (const r of report) {
+    const note = r.skippedDueToWarning
+      ? `BỎ QUA (${r.warnings.join('; ')})`
+      : r.warnings.length > 0
+        ? `GHI KÈM CẢNH BÁO (${r.warnings.join('; ')})`
+        : 'OK';
+    lines.push(
+      `| ${r.rowNumber} | ${r.date} | ${r.ids.join(' + ')} | ${r.classScoresText} | ${r.displayComma || '-'} | ${note} |`
+    );
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Calculate TB for pending rows and output `gsheets mutate batch` operations.
+ * By default (`includeWarnings: false`), rows with any warning are held back from `batchOps`.
+ */
+export function buildGsheetsBatch(pendingRows, lessonsJson, options = {}) {
+  const normalizedOpts =
+    typeof options === 'string'
+      ? { sheetName: options, includeWarnings: false }
+      : { sheetName: 'RAW', includeWarnings: false, ...options };
+
+  const { sheetName, includeWarnings } = normalizedOpts;
   const lessons = extractLessons(lessonsJson);
   const calculated = calculateAllGroups(pendingRows, lessons);
 
@@ -118,7 +151,10 @@ export function buildGsheetsBatch(pendingRows, lessonsJson, sheetName = 'RAW') {
     const numericValue =
       res.average === null ? null : Number(roundHalfUp(res.average, 6));
 
-    if (numericValue !== null) {
+    const hasWarnings = res.warnings.length > 0;
+    const willWrite = numericValue !== null && (!hasWarnings || includeWarnings);
+
+    if (willWrite) {
       batchOps.push({
         op: 'write',
         range: `${sheetName}!L${row.rowNumber}`,
@@ -126,15 +162,26 @@ export function buildGsheetsBatch(pendingRows, lessonsJson, sheetName = 'RAW') {
       });
     }
 
+    const classScoresText = res.classScores
+      .map((c) => (c.score === null ? '-' : Number(roundHalfUp(c.score, 2)).toString()))
+      .join(', ');
+
     report.push({
       rowNumber: row.rowNumber,
       date: row.date,
       ids: row.ids,
+      classScoresText,
       numericValue,
       displayComma: formatAverage(res.average, { useComma: true }),
       warnings: res.warnings,
+      willWrite,
+      skippedDueToWarning: numericValue !== null && hasWarnings && !includeWarnings,
     });
   }
 
-  return { batchOps, report };
+  return {
+    batchOps,
+    report,
+    previewTable: formatPreviewTable(report),
+  };
 }
