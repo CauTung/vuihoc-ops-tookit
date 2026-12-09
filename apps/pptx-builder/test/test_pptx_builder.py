@@ -77,6 +77,7 @@ def build_synthetic_template(path: str) -> None:
         <p:spPr><a:xfrm><a:off x="7500000" y="1200000"/><a:ext cx="609600" cy="609600"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>
       </p:pic>"""
             timing_audio = """
+      <p:par><p:cTn id="11"><p:childTnLst><p:cmd type="call" cmd="playFrom(0.0)"><p:cBhvr><p:cTn id="12" dur="1500" fill="hold"/><p:tgtEl><p:spTgt spid="29"/></p:tgtEl></p:cBhvr></p:cmd></p:childTnLst></p:cTn></p:par>
       <p:audio><p:cMediaNode vol="80000"><p:cTn id="17" fill="hold"/><p:tgtEl><p:spTgt spid="29"/></p:tgtEl></p:cMediaNode></p:audio>"""
 
         return f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -348,6 +349,59 @@ class TestPptxUpdater(unittest.TestCase):
                         break
                 else:
                     self.fail("Question Text Q1 not found")
+
+    def test_auto_tts_audio_for_look_and_choose_when_correct_answer_provided(self):
+        with tempfile.TemporaryDirectory() as td:
+            tpl_path = os.path.join(td, "tpl.pptx")
+            out_path = os.path.join(td, "out.pptx")
+            build_synthetic_template(tpl_path)
+
+            questions = [
+                {
+                    "id": 1,
+                    "raw_content": "<p>Q1 math</p>",
+                    "answers": [{"content": "1"}, {"content": "2"}],
+                },
+                {
+                    "id": 2,
+                    "raw_content": "<p><strong>Look and choose</strong></p>",
+                    "file_audio": "",
+                    "answers": [
+                        {"content": "juice"},
+                        {"content": "dinosaur"},
+                        {"content": "heel"},
+                    ],
+                },
+            ]
+
+            prev = preview_presentation(tpl_path, questions, correct_answers="1:A,2:B")
+            self.assertTrue(prev["slides"][1]["hasAudio"])
+
+            captured = []
+
+            def fake_tts(text, _cache):
+                captured.append(text)
+                return (b"ID3-dinosaur", "mp3")
+
+            res = build_presentation(
+                tpl_path,
+                questions,
+                out_path,
+                correct_answers="1:A,2:B",
+                tts_fetcher=fake_tts,
+            )
+            self.assertEqual(captured, ["dinosaur"])
+            self.assertTrue(res["slides"][1]["hasAudio"])
+            self.assertTrue(verify_pptx_integrity(out_path)["ok"])
+
+            with zipfile.ZipFile(out_path, "r") as zout:
+                s2_xml = zout.read("ppt/slides/slide2.xml").decode("utf-8")
+                self.assertIn('spid="29"', s2_xml)
+                self.assertIn('dur="indefinite"', s2_xml)
+                self.assertNotIn('dur="1500"', s2_xml)
+                mp3_files = [n for n in zout.namelist() if n.endswith(".mp3") and "q2_audio" in n]
+                self.assertEqual(len(mp3_files), 1)
+                self.assertEqual(zout.read(mp3_files[0]), b"ID3-dinosaur")
 
 
 if __name__ == "__main__":

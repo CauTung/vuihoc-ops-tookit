@@ -7,6 +7,7 @@ import os
 import posixpath
 import re
 import struct
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
@@ -138,7 +139,7 @@ def fetch_media(url: str, cache: dict[str, tuple[bytes, str]]) -> tuple[bytes, s
             data = f.read()
         ext = os.path.splitext(url)[1].lstrip(".").lower() or "png"
     else:
-        req = urllib.request.Request(url, headers={"User-Agent": "vuihoc-ops-toolkit/1.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=20) as resp:
             data = resp.read()
             ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip()
@@ -498,6 +499,64 @@ def _remove_timing_spid(slide_root: ET.Element, spid: str) -> None:
     prune(timing)
 
 
+def _update_timing_audio_duration(slide_root: ET.Element, spid: str, dur: str = "indefinite") -> None:
+    """Update playFrom command duration for `spid` so replacement audio is not clipped."""
+    timing = slide_root.find(_q(NS_P, "timing"))
+    if timing is None or not spid:
+        return
+    for cmd in timing.findall(f".//{_q(NS_P, 'cmd')}"):
+        if not (cmd.attrib.get("cmd") or "").startswith("playFrom"):
+            continue
+        tgt = cmd.find(f".//{_q(NS_P, 'spTgt')}")
+        if tgt is None or tgt.attrib.get("spid") != spid:
+            continue
+        ctn = cmd.find(f"./{_q(NS_P, 'cBhvr')}/{_q(NS_P, 'cTn')}")
+        if ctn is not None:
+            ctn.attrib["dur"] = dur
+
+
+def build_tts_audio_url(text: str) -> str:
+    """Build TTS MP3 URL matching text language (Vietnamese or English)."""
+    has_vi = any("\u0100" <= ch <= "\u1ef9" for ch in text)
+    lang = "vi" if has_vi else "en"
+    return (
+        f"https://translate.google.com/translate_tts?ie=UTF-8&tl={lang}"
+        f"&client=tw-ob&q={urllib.parse.quote(text)}"
+    )
+
+
+def _has_template_speaker(slide_root: ET.Element) -> bool:
+    sp_tree = slide_root.find(f".//{_q(NS_P, 'cSld')}/{_q(NS_P, 'spTree')}")
+    if sp_tree is None:
+        return False
+    for child in list(sp_tree):
+        if not child.tag.endswith("}pic"):
+            continue
+        pos = _get_xfrm(child)
+        if _has_audio_ref(child) and pos and pos[0] < 8500000 and pos[1] < 3200000:
+            return True
+    return False
+
+
+def _resolve_auto_tts_answer_text(
+    qnum: int,
+    question: dict,
+    placed_idx: int | None,
+    has_template_speaker: bool,
+) -> str | None:
+    """Return correct-answer text for Câu 5 / Look-and-choose when template has speaker audio."""
+    if question.get("file_audio") or not has_template_speaker or placed_idx is None:
+        return None
+    answers = question.get("answers") or []
+    if not (0 <= placed_idx < len(answers)):
+        return None
+    is_q5_or_look = qnum == 5 or "look and choose" in (question.get("plain_text") or "").lower()
+    if not is_q5_or_look:
+        return None
+    text = (answers[placed_idx].get("plain_text") or "").strip()
+    return text or None
+
+
 def _find_question_number(slide_root: ET.Element, include_q10: bool) -> int | None:
     for sp in slide_root.findall(f".//{_q(NS_P, 'cSld')}/{_q(NS_P, 'spTree')}/{_q(NS_P, 'sp')}"):
         _, sname = _get_shape_id_name(sp)
@@ -691,6 +750,7 @@ def _friendly_pptx_warning(code: str) -> str:
         "TRUNCATED_ANSWERS": "Hơn 4 đáp án (chỉ lấy A–D)",
         "ANSWER_INDEX_OUT_OF_RANGE": "Đáp án vượt quá số ô (giữ vị trí mẫu)",
         "KHÔNG_CÓ_ĐÁP_ÁN": "Chưa có phương án trả lời",
+        "TTS_AUDIO_FAILED": "Không tạo được âm thanh đáp án",
     }
     return mapping.get(code, code)
 
@@ -747,11 +807,14 @@ def preview_presentation(
 
     slide_targets = _get_slide_targets(entries)
     qnum_to_slide: dict[int, str] = {}
+    speaker_qnums: set[int] = set()
     for target in slide_targets:
         sroot = _parse_xml_preserving_ns(entries[target])
         qnum = _find_question_number(sroot, include_q10=include_q10)
         if qnum is not None and qnum <= max_q and qnum not in qnum_to_slide:
             qnum_to_slide[qnum] = target
+            if _has_template_speaker(sroot):
+                speaker_qnums.add(qnum)
 
     slides_preview = []
     missing_slides = []
@@ -774,9 +837,12 @@ def preview_presentation(
         if len(answers) == 0:
             warnings.append("KHÔNG_CÓ_ĐÁP_ÁN")
 
-        chk_mode, _, chk_warn = _resolve_checkmark_mode(answer_key.get(qnum), len(answers))
+        chk_mode, placed_idx, chk_warn = _resolve_checkmark_mode(answer_key.get(qnum), len(answers))
         if chk_warn:
             warnings.append(chk_warn)
+        has_auto_audio = (
+            _resolve_auto_tts_answer_text(qnum, question, placed_idx, qnum in speaker_qnums) is not None
+        )
 
         ans_labels = []
         for idx, ans in enumerate(answers):
@@ -793,7 +859,7 @@ def preview_presentation(
                 "answersPreview": " ; ".join(ans_labels),
                 "questionImagesCount": len(question["images"][:4]),
                 "answerImagesCount": sum(1 for a in answers if a["image_url"]),
-                "hasAudio": bool(question["file_audio"]),
+                "hasAudio": bool(question["file_audio"]) or has_auto_audio,
                 "hasLatex": question.get("has_latex", False),
                 "checkmarkMode": chk_mode,
                 "warnings": warnings,
@@ -818,6 +884,7 @@ def build_presentation(
     output_path: str,
     include_q10: bool = False,
     correct_answers: dict[int, int] | str | None = None,
+    tts_fetcher=None,
 ) -> dict:
     """Update question slides 1..9 (optionally 10) in `template_path` and write `output_path`."""
     questions = [normalize_question(q) for q in raw_questions]
@@ -1035,10 +1102,32 @@ def build_presentation(
             next_id += 1
             sp_tree.append(q_tb)
 
-        # 2. Audio handling
+        resolved_chk_mode, placed_idx, chk_warn = _resolve_checkmark_mode(
+            answer_key.get(qnum), len(layout)
+        )
+        if chk_warn:
+            slide_warnings.append(chk_warn)
+
+        # 2. Audio handling (explicit file_audio, or auto-TTS correct answer for Câu 5)
         audio_embedded = False
+        aud_payload: tuple[bytes, str] | None = None
         if question["file_audio"]:
-            aud_bytes, aud_ext = fetch_media(question["file_audio"], media_cache)
+            aud_payload = fetch_media(question["file_audio"], media_cache)
+        else:
+            tts_text = _resolve_auto_tts_answer_text(
+                qnum, question, placed_idx, speaker_pic is not None
+            )
+            if tts_text:
+                try:
+                    if tts_fetcher is not None:
+                        aud_payload = tts_fetcher(tts_text, media_cache)
+                    else:
+                        aud_payload = fetch_media(build_tts_audio_url(tts_text), media_cache)
+                except Exception:
+                    slide_warnings.append("TTS_AUDIO_FAILED")
+
+        if aud_payload is not None:
+            aud_bytes, aud_ext = aud_payload
             _ensure_content_type(ct_root, aud_ext)
             aud_zip_path = alloc_media_path(f"q{qnum}_audio", aud_ext)
             entries[aud_zip_path] = aud_bytes
@@ -1059,13 +1148,14 @@ def build_presentation(
                 speaker_pic = (spk_copy, nv.attrib["id"])
 
             if speaker_pic is not None:
-                spk_el, _ = speaker_pic
+                spk_el, spk_id = speaker_pic
                 audio_el = spk_el.find(f".//{_q(NS_A, 'audioFile')}")
                 if audio_el is not None:
                     audio_el.attrib[_q(NS_R, "link")] = aud_rid
                 media_el = spk_el.find(f".//{_q(NS_P14, 'media')}")
                 if media_el is not None:
                     media_el.attrib[_q(NS_R, "embed")] = med_rid
+                _update_timing_audio_duration(sroot, spk_id, "indefinite")
                 audio_embedded = True
         elif speaker_pic is not None:
             spk_el, spk_id = speaker_pic
@@ -1154,9 +1244,7 @@ def build_presentation(
             chk_pos = _get_xfrm(checkmark_pic)
             cw = chk_pos[2] if chk_pos else 586529
             ch = chk_pos[3] if chk_pos else 596471
-            checkmark_mode, placed_idx, chk_warn = _resolve_checkmark_mode(answer_key.get(qnum), len(layout))
-            if chk_warn:
-                slide_warnings.append(chk_warn)
+            checkmark_mode = resolved_chk_mode
             if placed_idx is not None:
                 bx, by, bcx, bcy = layout[placed_idx]
                 _set_xfrm(
