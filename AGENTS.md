@@ -44,11 +44,18 @@ Người dùng là **vận hành / giáo vụ (không chuyên kỹ thuật)**, c
   5. Sau khi client xác nhận OK, lưu kết quả vào thư mục theo ngày (`output/<YYYY-MM-DD>/<ten_file>.pptx`) bằng `python3 apps/pptx-builder/src/cli.py build --template <template_path> --questions tmp/questions.json --out output/<YYYY-MM-DD>/<ten_file>.pptx --open-folder` (thêm `--correct-answers` / `--include-q10` theo xác nhận).
   6. Trả về **đầy đủ 3 thông tin vị trí**: link mở thẳng file PowerPoint, link mở thư mục ngày `output/<YYYY-MM-DD>/`, và đường dẫn đầy đủ trên máy (cửa sổ thư mục cũng đã được bật sẵn trỏ đúng file), kèm 2 dòng nhắc ngắn (nếu câu nào giữ vị trí mẫu thì nhắc mở PowerPoint kéo dấu tích vào đáp án; nếu có câu công thức toán/ảnh/âm thanh thì nhắc lướt qua trên slide).
 
-## 2b. Lấy đáp án đúng của bài luyện tập (chỉ đọc, không nộp bài)
-- Khi client gửi link `.../luyen-tap-<id>` và chỉ muốn biết đáp án đúng/giải thích (không cần PowerPoint):
-  1. Lấy `practiceId`, đọc `list-question` qua `chrome-devtools-mcp` đã đăng nhập như mục 2, lưu `tmp/questions.json`. Không nộp bài, không lưu mật khẩu.
-  2. Chạy `python apps/pptx-builder/src/cli.py answer-key --questions tmp/questions.json`.
-  3. Trả cho client bảng (Câu / Đáp án đúng / Giải thích) và dòng **Tổng hợp** dạng `1 B, 2 A, ...`.
+## 2b. Xem & kiểm chứng đáp án đúng/sai của bài luyện tập (chỉ đọc, không nộp bài)
+- Khi client gửi link `.../luyen-tap-<id>` để xem đáp án hệ thống đang cài đặt là gì, **và/hoặc hỏi các đáp án đó đã đúng thật chưa** (không cần PowerPoint):
+  1. Lấy `practiceId`, đọc `list-question` qua `chrome-devtools-mcp` đã đăng nhập như mục 2, lưu vào `tmp/questions.json`. Tuyệt đối chỉ đọc, không bấm nộp bài, không lưu mật khẩu.
+  2. Chạy `python apps/pptx-builder/src/cli.py answer-key --questions tmp/questions.json --json --download-media tmp/media` để lấy đầy đủ đề bài (có giữ định dạng in đậm/gạch chân), tất cả phương án A–D, đáp án hệ thống đang gắn (`is_true`), lời giải hệ thống, và tự động tải ảnh/audio của câu hỏi & đáp án về `tmp/media/`.
+  3. **Bắt buộc tự giải độc lập & kiểm chứng từng câu** (không tin mù quáng đáp án hệ thống):
+     - Với câu chữ/toán/tiếng Việt/tiếng Anh: tự tính toán, đọc đoạn văn, kiểm tra từ in đậm (`question_rich`) và đối chiếu với đáp án hệ thống.
+     - Với câu có ảnh hoặc âm thanh (`local_path` trong `tmp/media/`): mở trực tiếp file ảnh / file audio bằng công cụ đọc file (`read_file`) để **nhìn ảnh** và **nghe audio** rồi kiểm chứng đáp án hệ thống.
+     - Với câu cần ngữ cảnh ngoài bài (vd: *"Từ khóa bí ẩn"* của chuỗi sự kiện không có gợi ý trong đề): ghi rõ `⚠️ Cần kiểm tra thêm` và nêu ngắn gọn lý do, không đoán bừa.
+  4. Trả lời client gọn gàng, không dùng từ kỹ thuật:
+     - **Tóm tắt nhanh** ở đầu: bài có bao nhiêu câu, mấy câu **Đúng**, mấy câu **Nghi sai / Sai** (nêu nổi bật ngay câu sai nếu có: hệ thống đang chọn gì vs đáp án đúng nên là gì), mấy câu **Cần kiểm tra thêm**.
+     - **Bảng đối chiếu** gồm 4 cột: `Câu | Đáp án hệ thống | Kiểm tra | Ghi chú / Giải thích` (dùng ký hiệu `✅ Đúng`, `❌ Nghi sai`, `⚠️ Cần kiểm tra thêm`).
+     - Dòng **Tổng hợp** ở cuối dạng `1 B, 2 A, ...` (đánh dấu rõ câu nào nghi sai hoặc cần kiểm tra thêm nếu có).
 
 ## 3. Tự động đẩy code khi có cập nhật tính năng
 - Khi có thay đổi hoặc cập nhật tính năng/sửa lỗi trong mã nguồn hoặc tài liệu dự án:

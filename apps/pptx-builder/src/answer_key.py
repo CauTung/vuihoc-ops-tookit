@@ -1,7 +1,10 @@
-"""Build an answer key (correct answer + explanation) from list-question JSON."""
+"""Build an answer key & verification payload from list-question JSON."""
 
 import json
+import os
 import re
+import urllib.parse
+import urllib.request
 
 from html_parser import normalize_question, parse_rich_html
 
@@ -18,21 +21,114 @@ def _load_questions(path: str) -> list[dict]:
     return data or []
 
 
-def build_answer_key(path: str) -> list[dict]:
+def _paragraphs_to_rich_text(paragraphs: list[list[dict]]) -> str:
+    lines = []
+    for p in paragraphs:
+        parts = []
+        for r in p:
+            t = r.get("text", "")
+            if not t:
+                continue
+            if r.get("bold"):
+                t = f"**{t}**"
+            if r.get("underline"):
+                t = f"<u>{t}</u>"
+            if r.get("italic"):
+                t = f"*{t}*"
+            parts.append(t)
+        line = "".join(parts).strip()
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def _guess_ext(url: str, default_ext: str) -> str:
+    parsed = urllib.parse.urlparse(url)
+    _, ext = os.path.splitext(parsed.path)
+    if ext and len(ext) <= 6:
+        return ext.lower()
+    return default_ext
+
+
+def _download_file(url: str, dest_dir: str, stem: str, default_ext: str) -> str:
+    os.makedirs(dest_dir, exist_ok=True)
+    ext = _guess_ext(url, default_ext)
+    dest_path = os.path.abspath(os.path.join(dest_dir, f"{stem}{ext}"))
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=20) as resp, open(dest_path, "wb") as out:
+        out.write(resp.read())
+    return dest_path
+
+
+def build_answer_key(path: str, download_media_dir: str | None = None) -> list[dict]:
     rows = []
     for i, raw in enumerate(_load_questions(path), start=1):
         q = normalize_question(raw)
-        correct = [
-            idx for idx, a in enumerate(raw.get("answers") or []) if a.get("is_true")
-        ]
+        raw_answers = raw.get("answers") or []
+        correct = [idx for idx, a in enumerate(raw_answers) if a.get("is_true")]
+
+        question_images = []
+        for img_idx, img_url in enumerate(q["images"], start=1):
+            item = {"url": img_url}
+            if download_media_dir:
+                try:
+                    item["local_path"] = _download_file(img_url, download_media_dir, f"q{i}_img{img_idx}", ".png")
+                except Exception as exc:
+                    item["download_error"] = str(exc)
+            question_images.append(item)
+
+        question_audio = None
+        if q["file_audio"]:
+            question_audio = {"url": q["file_audio"]}
+            if download_media_dir:
+                try:
+                    question_audio["local_path"] = _download_file(
+                        q["file_audio"], download_media_dir, f"q{i}_audio", ".mp3"
+                    )
+                except Exception as exc:
+                    question_audio["download_error"] = str(exc)
+
+        options = []
+        for opt_idx, (norm_a, raw_a) in enumerate(zip(q["answers"], raw_answers)):
+            letter = LETTERS[opt_idx] if opt_idx < len(LETTERS) else str(opt_idx + 1)
+            opt = {
+                "letter": letter,
+                "text": norm_a["plain_text"],
+                "rich_text": _paragraphs_to_rich_text(norm_a["paragraphs"]),
+                "is_true": bool(raw_a.get("is_true")),
+            }
+            if norm_a["image_url"]:
+                opt["image_url"] = norm_a["image_url"]
+                if download_media_dir:
+                    try:
+                        opt["image_local_path"] = _download_file(
+                            norm_a["image_url"], download_media_dir, f"q{i}_opt{letter}", ".png"
+                        )
+                    except Exception as exc:
+                        opt["image_download_error"] = str(exc)
+            if norm_a["audio_url"]:
+                opt["audio_url"] = norm_a["audio_url"]
+                if download_media_dir:
+                    try:
+                        opt["audio_local_path"] = _download_file(
+                            norm_a["audio_url"], download_media_dir, f"q{i}_opt{letter}_audio", ".mp3"
+                        )
+                    except Exception as exc:
+                        opt["audio_download_error"] = str(exc)
+            options.append(opt)
+
         explain = parse_rich_html(raw.get("comment"), None)["plain_text"] if raw.get("comment") else ""
         rows.append(
             {
                 "number": i,
                 "question": q["plain_text"],
+                "question_rich": _paragraphs_to_rich_text(q["paragraphs"]),
                 "has_audio": bool(q["file_audio"]),
                 "has_image": bool(q["images"]),
-                "correct_letters": [LETTERS[c] for c in correct],
+                "question_images": question_images,
+                "question_audio": question_audio,
+                "options": options,
+                "correct_letters": [LETTERS[c] for c in correct if c < len(LETTERS)],
                 "correct_texts": [q["answers"][c]["plain_text"] for c in correct],
                 "explanation": re.sub(r"\s+", " ", explain).strip(),
             }

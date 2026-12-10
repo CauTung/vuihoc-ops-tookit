@@ -60,9 +60,14 @@ def main(argv=None) -> int:
     p_url = sub.add_parser("parse-url", help="Tách practiceId từ URL bài luyện tập vuihoc.vn")
     p_url.add_argument("url", help="URL dạng https://vuihoc.vn/.../luyen-tap-<id>")
 
-    p_key = sub.add_parser("answer-key", help="Bảng đáp án đúng + giải thích từ JSON câu hỏi (chỉ đọc)")
+    p_key = sub.add_parser("answer-key", help="Bảng đáp án đúng + dữ liệu kiểm chứng từ JSON câu hỏi (chỉ đọc)")
     p_key.add_argument("--questions", required=True, help="Đường dẫn file JSON từ list-question API")
-    p_key.add_argument("--json", action="store_true", help="In JSON thay vì bảng")
+    p_key.add_argument("--json", action="store_true", help="In JSON đầy đủ (gồm phương án và media) thay vì bảng")
+    p_key.add_argument(
+        "--download-media",
+        default=None,
+        help="Thư mục tải sẵn ảnh/audio câu hỏi và đáp án để AI kiểm chứng trực tiếp (vd: tmp/media)",
+    )
 
     p_preview = sub.add_parser("preview", help="Xem trước bảng đối chiếu slide trước khi xuất .pptx")
     p_preview.add_argument("--template", required=True, help="Đường dẫn file .pptx mẫu")
@@ -108,7 +113,7 @@ def main(argv=None) -> int:
         if args.command == "answer-key":
             from answer_key import build_answer_key, format_table
 
-            rows = build_answer_key(args.questions)
+            rows = build_answer_key(args.questions, download_media_dir=args.download_media)
             if hasattr(sys.stdout, "reconfigure"):
                 sys.stdout.reconfigure(encoding="utf-8")
             print(json.dumps(rows, ensure_ascii=False, indent=2) if args.json else format_table(rows))
