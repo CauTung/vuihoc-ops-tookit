@@ -44,6 +44,12 @@ Người dùng là **vận hành / giáo vụ (không chuyên kỹ thuật)**, c
   5. Sau khi client xác nhận OK, lưu kết quả vào thư mục theo ngày (`output/<YYYY-MM-DD>/<ten_file>.pptx`) bằng `python3 apps/pptx-builder/src/cli.py build --template <template_path> --questions tmp/questions.json --out output/<YYYY-MM-DD>/<ten_file>.pptx --open-folder` (thêm `--correct-answers` / `--include-q10` theo xác nhận).
   6. Trả về **đầy đủ 3 thông tin vị trí**: link mở thẳng file PowerPoint, link mở thư mục ngày `output/<YYYY-MM-DD>/`, và đường dẫn đầy đủ trên máy (cửa sổ thư mục cũng đã được bật sẵn trỏ đúng file), kèm 2 dòng nhắc ngắn (nếu câu nào giữ vị trí mẫu thì nhắc mở PowerPoint kéo dấu tích vào đáp án; nếu có câu công thức toán/ảnh/âm thanh thì nhắc lướt qua trên slide).
 
+## 2b. Lấy đáp án đúng của bài luyện tập (chỉ đọc, không nộp bài)
+- Khi client gửi link `.../luyen-tap-<id>` và chỉ muốn biết đáp án đúng/giải thích (không cần PowerPoint):
+  1. Lấy `practiceId`, đọc `list-question` qua `chrome-devtools-mcp` đã đăng nhập như mục 2, lưu `tmp/questions.json`. Không nộp bài, không lưu mật khẩu.
+  2. Chạy `python apps/pptx-builder/src/cli.py answer-key --questions tmp/questions.json`.
+  3. Trả cho client bảng (Câu / Đáp án đúng / Giải thích) và dòng **Tổng hợp** dạng `1 B, 2 A, ...`.
+
 ## 3. Tự động đẩy code khi có cập nhật tính năng
 - Khi có thay đổi hoặc cập nhật tính năng/sửa lỗi trong mã nguồn hoặc tài liệu dự án:
   1. Chạy kiểm thử toàn bộ (`node --test apps/rating-ext/test/*.test.js apps/rating-sync/test/*.test.js` và `python3 -m unittest discover -s apps/pptx-builder/test -v`) để bảo đảm tất cả đều xanh.
