@@ -78,6 +78,11 @@ def main(argv=None) -> int:
         help='Đáp án đúng (vd "B,A,C,B,A,B,A,C,D" hoặc "1:B,2:A" hoặc đường dẫn file)',
     )
     p_preview.add_argument(
+        "--use-system-answers",
+        action="store_true",
+        help="Tự động lấy đáp án is_true từ JSON câu hỏi nếu không truyền --correct-answers",
+    )
+    p_preview.add_argument(
         "--include-q10",
         action="store_true",
         help="Bao gồm cả Câu 10 / Câu hỏi phụ trong bảng xem trước",
@@ -95,6 +100,11 @@ def main(argv=None) -> int:
         "--correct-answers",
         default=None,
         help='Đáp án đúng (vd "B,A,C,B,A,B,A,C,D" hoặc "1:B,2:A" hoặc đường dẫn file)',
+    )
+    p_build.add_argument(
+        "--use-system-answers",
+        action="store_true",
+        help="Tự động lấy đáp án is_true từ JSON câu hỏi nếu không truyền --correct-answers",
     )
     p_build.add_argument(
         "--include-q10",
@@ -135,22 +145,28 @@ def main(argv=None) -> int:
             return 0
 
         if args.command == "preview":
+            from answer_key import extract_positional_answer_string
+
+            with open(args.questions, "r", encoding="utf-8") as f:
+                payload = json.load(f)
+            raw_questions = extract_questions_list(payload)
+            max_q = 10 if args.include_q10 else 9
+            system_answers = extract_positional_answer_string(raw_questions, max_q=max_q)
+            effective_answers = args.correct_answers or (system_answers if args.use_system_answers else None)
             logger.info(
                 "preview start template=%s questions=%s include_q10=%s has_correct_answers=%s",
                 args.template,
                 args.questions,
                 args.include_q10,
-                bool(args.correct_answers),
+                bool(effective_answers),
             )
-            with open(args.questions, "r", encoding="utf-8") as f:
-                payload = json.load(f)
-            raw_questions = extract_questions_list(payload)
             result = preview_presentation(
                 template_path=args.template,
                 raw_questions=raw_questions,
                 include_q10=args.include_q10,
-                correct_answers=args.correct_answers,
+                correct_answers=effective_answers,
             )
+            result["systemCorrectAnswers"] = system_answers
             logger.info(
                 "preview done plannedUpdates=%s missingSlides=%s warningsCount=%s",
                 result["plannedUpdates"],
@@ -161,24 +177,32 @@ def main(argv=None) -> int:
             return 0
 
         if args.command == "build":
+            from answer_key import extract_positional_answer_string
+
             out_path = args.out or _default_daily_output_path()
+            with open(args.questions, "r", encoding="utf-8") as f:
+                payload = json.load(f)
+            raw_questions = extract_questions_list(payload)
+            max_q = 10 if args.include_q10 else 9
+            effective_answers = args.correct_answers or (
+                extract_positional_answer_string(raw_questions, max_q=max_q)
+                if args.use_system_answers
+                else None
+            )
             logger.info(
                 "build start template=%s questions=%s out=%s include_q10=%s has_correct_answers=%s",
                 args.template,
                 args.questions,
                 out_path,
                 args.include_q10,
-                bool(args.correct_answers),
+                bool(effective_answers),
             )
-            with open(args.questions, "r", encoding="utf-8") as f:
-                payload = json.load(f)
-            raw_questions = extract_questions_list(payload)
             result = build_presentation(
                 template_path=args.template,
                 raw_questions=raw_questions,
                 output_path=out_path,
                 include_q10=args.include_q10,
-                correct_answers=args.correct_answers,
+                correct_answers=effective_answers,
             )
             result["outputDir"] = os.path.dirname(result["outputPath"])
             if args.open_folder:

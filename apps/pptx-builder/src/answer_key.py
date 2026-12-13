@@ -60,6 +60,28 @@ def _download_file(url: str, dest_dir: str, stem: str, default_ext: str) -> str:
     return dest_path
 
 
+def _coerce_questions(source: str | list[dict]) -> list[dict]:
+    if isinstance(source, list):
+        return source
+    return _load_questions(source)
+
+
+def extract_positional_answer_string(source: str | list[dict], max_q: int = 9) -> str | None:
+    """Return positional ('B,A,...') or explicit ('1:B,3:A') correct-answer string from `is_true` flags."""
+    questions = _coerce_questions(source)[:max_q]
+    pairs: list[tuple[int, str]] = []
+    for idx, raw in enumerate(questions, start=1):
+        raw_answers = raw.get("answers") or []
+        true_indices = [i for i, a in enumerate(raw_answers) if a.get("is_true")]
+        if len(true_indices) == 1 and true_indices[0] < len(LETTERS):
+            pairs.append((idx, LETTERS[true_indices[0]]))
+    if not pairs:
+        return None
+    if len(pairs) == len(questions) and [p[0] for p in pairs] == list(range(1, len(questions) + 1)):
+        return ",".join(letter for _, letter in pairs)
+    return ",".join(f"{qnum}:{letter}" for qnum, letter in pairs)
+
+
 def build_answer_key(path: str, download_media_dir: str | None = None) -> list[dict]:
     rows = []
     for i, raw in enumerate(_load_questions(path), start=1):

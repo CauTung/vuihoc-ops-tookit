@@ -8,7 +8,9 @@ SRC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src"))
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
-from answer_key import build_answer_key, format_table
+from answer_key import build_answer_key, extract_positional_answer_string, format_table
+from cli import main as cli_main
+from test_pptx_builder import build_synthetic_template
 
 
 class TestAnswerKey(unittest.TestCase):
@@ -68,8 +70,58 @@ class TestAnswerKey(unittest.TestCase):
             table = format_table(rows)
             self.assertIn("**Tổng hợp:** 1 A, 2 B", table)
             self.assertIn("câu nghe audio, có hình", table)
+            self.assertEqual(extract_positional_answer_string(tmp_path), "A,B")
+            self.assertIsNone(
+                extract_positional_answer_string(
+                    [{"id": 1, "answers": [{"content": "x"}, {"content": "y"}]}]
+                )
+            )
+            self.assertEqual(
+                extract_positional_answer_string(
+                    [
+                        {"id": 1, "answers": [{"content": "x", "is_true": True}, {"content": "y"}]},
+                        {"id": 2, "answers": [{"content": "a"}, {"content": "b"}]},
+                    ]
+                ),
+                "1:A",
+            )
         finally:
             os.unlink(tmp_path)
+
+    def test_preview_use_system_answers_flag_applies_is_true_answers(self):
+        import contextlib
+        import io
+
+        payload = {
+            "data": {
+                "list_question": [
+                    {
+                        "id": 1,
+                        "raw_content": "<p>2 + 2 = ?</p>",
+                        "answers": [
+                            {"content": "3", "is_true": False},
+                            {"content": "4", "is_true": True},
+                        ],
+                    }
+                ]
+            }
+        }
+        with tempfile.TemporaryDirectory() as td:
+            tpl_path = os.path.join(td, "tpl.pptx")
+            q_path = os.path.join(td, "q.json")
+            build_synthetic_template(tpl_path)
+            with open(q_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False)
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli_main(
+                    ["preview", "--template", tpl_path, "--questions", q_path, "--use-system-answers"]
+                )
+            self.assertEqual(rc, 0)
+            out = json.loads(buf.getvalue())
+            self.assertEqual(out["systemCorrectAnswers"], "B")
+            self.assertEqual(out["slides"][0]["checkmarkMode"], "placed:B")
 
 
 if __name__ == "__main__":

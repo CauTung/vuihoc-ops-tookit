@@ -22,10 +22,10 @@ Bạn chỉ cần nhắn cho AGY:
 > **Lắp câu hỏi từ link `https://vuihoc.vn/.../luyen-tap-84661` vào file mẫu `D:\TaiLieu\template.pptx` (hoặc link Google Drive)**
 
 **AGY sẽ làm theo 2 bước an toàn:**
-1. **Gửi bảng xem trước (Review):** Hiện bảng tóm tắt `Câu 1 → Câu 9` (nội dung, các đáp án, ảnh/âm thanh, lưu ý công thức toán nếu có, vị trí dấu tích xanh) để bạn liếc qua trước.
+1. **Gửi bảng xem trước (Review) kèm kiểm tra đáp án:** AGY tự đọc đề, xem ảnh/nghe âm thanh từng câu để lấy & kiểm tra lại đáp án đúng/sai (báo ngay nếu phát hiện câu nào hệ thống cài nhầm), rồi hiện bảng tóm tắt `Câu 1 → Câu 9` cùng bộ đáp án đề xuất để bạn liếc qua trước.
 2. **Bạn nhắn `OK` → AGY mới xuất file:**
-   - Nhắn **`OK`**: Xuất file vào thư mục theo ngày **`output/YYYY-MM-DD/`** (giữ nguyên vị trí dấu tích gốc trên file mẫu để bạn tự kéo vào đáp án).
-   - Hoặc nhắn kèm đáp án đúng: **`OK, đáp án: B,A,C,B,A,B,A,C,D`** → AGY tự đặt sẵn dấu tích xanh vào đúng ô.
+   - Nhắn **`OK`**: Xuất file vào thư mục theo ngày **`output/YYYY-MM-DD/`**, tự đặt sẵn dấu tích xanh vào đúng ô và bổ sung luôn âm thanh đọc đáp án cho câu nhìn ảnh chọn từ (Câu 5 / `Look and choose`).
+   - Nếu cần đổi câu nào, nhắn gọn: **`OK, sửa câu 3 thành B`** (hoặc gửi trọn bộ đáp án riêng như `OK, đáp án: B,A,C,...`).
    - Sau khi xuất xong, AGY báo rõ đường dẫn, gửi link mở file/thư mục và tự bật sẵn cửa sổ thư mục trỏ đúng file vừa tạo.
    - *(Mặc định luôn giữ nguyên slide **Câu hỏi phụ / Câu 10** trong file mẫu).*
 
