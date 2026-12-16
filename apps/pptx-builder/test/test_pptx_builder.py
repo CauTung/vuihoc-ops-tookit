@@ -403,6 +403,89 @@ class TestPptxUpdater(unittest.TestCase):
                 self.assertEqual(len(mp3_files), 1)
                 self.assertEqual(zout.read(mp3_files[0]), b"ID3-dinosaur")
 
+    def test_preserves_timer_start_button_and_question_board_when_media_names_shift(self):
+        with tempfile.TemporaryDirectory() as td:
+            tpl_path = os.path.join(td, "tpl_shifted.pptx")
+            out_path = os.path.join(td, "out_shifted.pptx")
+            build_synthetic_template(tpl_path)
+
+            # Shift media numbers like Week 3: board=image29, box1=image30, chk=image34, start=image35
+            with zipfile.ZipFile(tpl_path, "r") as zin:
+                entries = {n: zin.read(n) for n in zin.namelist()}
+            entries["ppt/media/image29.png"] = entries["ppt/media/image30.png"]
+            s1_xml = entries["ppt/slides/slide1.xml"].decode("utf-8").replace(
+                "</p:spTree>",
+                """
+      <p:pic>
+        <p:nvPicPr><p:cNvPr id="90" name="Hình ảnh 40"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
+        <p:blipFill><a:blip r:embed="rId12"/></p:blipFill>
+        <p:spPr><a:xfrm><a:off x="9346222" y="3296161"/><a:ext cx="2072388" cy="749717"/></a:xfrm></p:spPr>
+      </p:pic>
+    </p:spTree>""",
+            )
+            entries["ppt/slides/slide1.xml"] = s1_xml.encode("utf-8")
+            rels_xml = (
+                entries["ppt/slides/_rels/slide1.xml.rels"]
+                .decode("utf-8")
+                .replace("../media/image31.png", "../media/image30.png")
+                .replace("../media/image35.png", "../media/image34.png")
+                .replace("../media/image30.png\"/><", "../media/image29.png\"/><")
+            )
+            # Rebuild slide1.xml.rels cleanly with shifted targets: rId1->image30, rId5->image34, rId11->image29, rId12->image35
+            entries["ppt/slides/_rels/slide1.xml.rels"] = b"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image30.png"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image31.png"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image32.png"/>
+  <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image33.png"/>
+  <Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image34.png"/>
+  <Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image39.png"/>
+  <Relationship Id="rId10" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image55.png"/>
+  <Relationship Id="rId11" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image29.png"/>
+  <Relationship Id="rId12" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image35.png"/>
+</Relationships>"""
+            with zipfile.ZipFile(tpl_path, "w") as zout:
+                for k, v in entries.items():
+                    zout.writestr(k, v)
+
+            questions = [
+                {
+                    "id": 1,
+                    "raw_content": "<p>Tính: 10 - 9 = ?</p>",
+                    "answers": [{"content": "1"}, {"content": "2"}],
+                }
+            ]
+            res = build_presentation(tpl_path, questions, out_path, correct_answers="A")
+            self.assertEqual(res["slides"][0]["checkmarkMode"], "placed:A")
+            self.assertTrue(verify_pptx_integrity(out_path)["ok"])
+
+            with zipfile.ZipFile(out_path, "r") as zout:
+                s1 = ET.fromstring(zout.read("ppt/slides/slide1.xml"))
+                sp_tree = s1.find(f".//{{{NS_P}}}cSld/{{{NS_P}}}spTree")
+                by_name = {}
+                for el in sp_tree:
+                    nv = el.find(f".//{{{NS_P}}}cNvPr")
+                    if nv is not None:
+                        off = el.find(f".//{{{NS_A}}}xfrm/{{{NS_A}}}off")
+                        ext = el.find(f".//{{{NS_A}}}xfrm/{{{NS_A}}}ext")
+                        if off is not None and ext is not None:
+                            by_name[nv.attrib.get("name", "")] = (
+                                int(off.attrib["x"]),
+                                int(off.attrib["y"]),
+                                int(ext.attrib["cx"]),
+                                int(ext.attrib["cy"]),
+                            )
+                # Start button must stay inside timer at x=9346222, y=3296161
+                self.assertEqual(by_name["Hình ảnh 40"][:2], (9346222, 3296161))
+                # Question Text Q1 must stay strictly inside question board (909636..3088708)
+                qt = by_name["Question Text Q1"]
+                self.assertGreaterEqual(qt[1], 909636)
+                self.assertLessEqual(qt[1] + qt[3], 909636 + 2179072)
+                # Real checkmark (Picture 13) must move into Answer A (x < 8500000, y >= 3600000)
+                chk = by_name["Picture 13"]
+                self.assertLess(chk[0], 8500000)
+                self.assertGreater(chk[1], 3600000)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -37,11 +37,28 @@ STANDARD_NAMESPACES = {
     "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
 }
 
-ANSWER_BOX_MEDIA = {"image31.png", "image32.png", "image33.png", "image34.png"}
-CHECKMARK_MEDIA = {"image35.png"}
-
 DEFAULT_QUESTION_BOARD = (483231, 909636, 8049229, 2179072)
 CHECKMARK_WAITING_POS = (8750000, 4120000)
+
+
+def _is_checkmark_pic(pos: tuple[int, int, int, int] | None) -> bool:
+    return (
+        pos is not None
+        and pos[0] < 8500000
+        and pos[1] >= 2800000
+        and 400000 <= pos[2] <= 900000
+        and 400000 <= pos[3] <= 900000
+    )
+
+
+def _is_answer_box_pic(pos: tuple[int, int, int, int] | None) -> bool:
+    return (
+        pos is not None
+        and pos[0] < 8500000
+        and pos[1] >= 2800000
+        and 2400000 <= pos[2] <= 4500000
+        and 750000 <= pos[3] <= 2200000
+    )
 
 LAYOUT_4_COMPACT = [
     (940341, 3486495, 3096036, 1080318),
@@ -579,8 +596,6 @@ def _is_question_board_shape(tag: str, rel_basename: str, pos: tuple[int, int, i
     x, y, cx, cy = pos
     if x >= 8500000 or cx >= 9000000:
         return False
-    if tag == "pic" and rel_basename == "image30.png":
-        return True
     if tag in ("pic", "grpSp") and y < 1100000 and cx > 3000000 and cy > 1800000 and not has_audio:
         return True
     return False
@@ -902,7 +917,7 @@ def build_presentation(
     slide_targets = _get_slide_targets(entries)
 
     template_speaker = None
-    answer_box_media_targets = {}
+    answer_box_slots: dict[int, tuple[ET.Element, str]] = {}
     for target in slide_targets:
         rels_path = target.replace("ppt/slides/", "ppt/slides/_rels/") + ".rels"
         srels = _parse_xml_preserving_ns(entries[rels_path]) if rels_path in entries else None
@@ -911,20 +926,24 @@ def build_presentation(
         sp_tree = sroot.find(f".//{_q(NS_P, 'cSld')}/{_q(NS_P, 'spTree')}")
         if sp_tree is None:
             continue
+        slide_boxes = []
         for child in list(sp_tree):
             if not child.tag.endswith("}pic"):
                 continue
             pos = _get_xfrm(child)
             er = _get_pic_embed_rid(child)
             rel_t = rmap.get(er, "")
-            base = posixpath.basename(rel_t)
-            if base in ANSWER_BOX_MEDIA and base not in answer_box_media_targets:
-                answer_box_media_targets[base] = (deepcopy(child), rel_t)
+            if _is_answer_box_pic(pos):
+                slide_boxes.append((pos[0], pos[1], child, rel_t))
             if template_speaker is None and _has_audio_ref(child) and pos and pos[0] < 8500000 and pos[1] < 3200000:
                 audio_el = child.find(f".//{_q(NS_A, 'audioFile')}")
                 media_el = child.find(f".//{_q(NS_P14, 'media')}")
                 icon_t = rmap.get(er, "../media/image39.png")
                 template_speaker = (deepcopy(child), icon_t, audio_el is not None, media_el is not None)
+        slide_boxes.sort(key=lambda item: (0 if item[0] < 4000000 else 1, item[1]))
+        for slot_idx, (_, _, box_el, rel_t) in enumerate(slide_boxes[:4]):
+            if slot_idx not in answer_box_slots and rel_t:
+                answer_box_slots[slot_idx] = (deepcopy(box_el), rel_t)
 
     media_cache: dict[str, tuple[bytes, str]] = {}
     media_counter = 1
@@ -966,6 +985,7 @@ def build_presentation(
         answer_pics = []
         checkmark_pic = None
         speaker_pic = None
+        badge_bottom = None
         to_remove = []
 
         for child in list(sp_tree):
@@ -982,6 +1002,8 @@ def build_presentation(
                     continue
                 txt = _get_shape_text(child)
                 if re.fullmatch(r"Câu\s*(\d+|hỏi\s*phụ)", txt, re.IGNORECASE):
+                    if pos and pos[0] < 8500000 and pos[1] < 1500000:
+                        badge_bottom = pos[1] + pos[3]
                     continue
                 to_remove.append(child)
             elif tag == "pic":
@@ -990,32 +1012,21 @@ def build_presentation(
                 base = posixpath.basename(rel_t)
                 has_aud = _has_audio_ref(child)
 
+                if _is_preserved_static_pic(sname, base, pos, has_aud):
+                    continue
+
                 if has_aud and pos and pos[0] < 8500000 and pos[1] < 3200000:
                     speaker_pic = (child, sid)
                     continue
 
-                if base in CHECKMARK_MEDIA or (
-                    pos
-                    and pos[0] < 8500000
-                    and pos[1] >= 2800000
-                    and 400000 <= pos[2] <= 900000
-                    and 400000 <= pos[3] <= 900000
-                ):
+                if _is_checkmark_pic(pos):
                     checkmark_pic = child
                     continue
 
-                if base in ANSWER_BOX_MEDIA or (
-                    pos
-                    and pos[0] < 8500000
-                    and pos[1] >= 2800000
-                    and 2400000 <= pos[2] <= 4500000
-                    and 750000 <= pos[3] <= 2200000
-                ):
+                if _is_answer_box_pic(pos):
                     answer_pics.append((pos[0], pos[1], child, base))
                     continue
 
-                if _is_preserved_static_pic(sname, base, pos, has_aud):
-                    continue
                 to_remove.append(child)
 
         for el in to_remove:
@@ -1038,10 +1049,14 @@ def build_presentation(
         pad_x = max(250000, int(board_cx * 0.04))
         text_x = board_x + pad_x
         text_cx = max(2000000, board_cx - 2 * pad_x)
+        board_bottom = board_y + board_cy
+        safe_badge_top = (badge_bottom + 25000) if badge_bottom else 0
 
         if has_q_img:
-            text_top = board_y + 260000
-            max_text_cy = max(560000, int(board_cy * 0.32))
+            text_top = max(board_y + 260000, safe_badge_top)
+            img_bottom = min(board_bottom - 220000, min_answer_y - 120000)
+            avail_h = max(900000, img_bottom - text_top)
+            max_text_cy = max(480000, int(avail_h * 0.42))
             q_font = _choose_question_font_size(
                 question["plain_text"], True, box_cx=text_cx, box_cy=max_text_cy, has_bold=q_has_bold
             )
@@ -1062,7 +1077,6 @@ def build_presentation(
             sp_tree.append(q_tb)
 
             img_area_y = text_top + text_cy + 40000
-            img_bottom = min((board_y + board_cy) - 240000, min_answer_y - 120000)
             img_area_cy = max(500000, img_bottom - img_area_y)
             imgs_to_embed = q_imgs[:4]
             slot_gap = 120000
@@ -1085,7 +1099,9 @@ def build_presentation(
                 next_id += 1
                 sp_tree.append(q_pic)
         else:
-            text_cy = max(1200000, board_cy - 520000)
+            text_top = max(board_y + 350000, (badge_bottom + 40000) if badge_bottom else 0)
+            text_bottom = min(board_bottom - 180000, min_answer_y - 100000)
+            text_cy = max(600000, text_bottom - text_top)
             q_font = _choose_question_font_size(
                 question["plain_text"], False, box_cx=text_cx, box_cy=text_cy, has_bold=q_has_bold
             )
@@ -1093,7 +1109,7 @@ def build_presentation(
                 next_id,
                 f"Question Text Q{qnum}",
                 text_x,
-                board_y + 350000,
+                text_top,
                 text_cx,
                 text_cy,
                 question["paragraphs"],
@@ -1165,7 +1181,6 @@ def build_presentation(
 
         # 3. Answer boxes (2, 3, or 4 choices; column-first order)
         answer_pics.sort(key=lambda item: (0 if item[0] < 4000000 else 1, item[1]))
-        ordered_box_names = ["image31.png", "image32.png", "image33.png", "image34.png"]
 
         for _, _, pic_el, _ in answer_pics:
             if pic_el in list(sp_tree):
@@ -1173,13 +1188,12 @@ def build_presentation(
 
         for idx, ans in enumerate(answers):
             bx, by, bcx, bcy = layout[idx]
-            preferred_base = ordered_box_names[idx]
 
             box_pic = None
             if idx < len(answer_pics):
                 box_pic = answer_pics[idx][2]
-            elif preferred_base in answer_box_media_targets:
-                tmpl_pic, tmpl_rel = answer_box_media_targets[preferred_base]
+            elif idx in answer_box_slots:
+                tmpl_pic, tmpl_rel = answer_box_slots[idx]
                 box_pic = deepcopy(tmpl_pic)
                 new_rid = _add_relationship(srels, REL_TYPE_IMAGE, tmpl_rel)
                 box_pic.find(f".//{_q(NS_A, 'blip')}").attrib[_q(NS_R, "embed")] = new_rid
