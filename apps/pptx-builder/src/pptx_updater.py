@@ -473,7 +473,7 @@ def _choose_question_font_size(
     box_cy: int = 1660000,
     has_bold: bool = False,
 ) -> int:
-    candidates = (28, 24, 22, 18, 16, 14) if has_image else (32, 28, 26, 22, 18, 16, 14)
+    candidates = (32, 28, 26, 22, 18, 16, 14)
     return _choose_fitting_font_size(plain_text, box_cx, box_cy, candidates, has_bold=has_bold)
 
 
@@ -484,7 +484,7 @@ def _choose_answer_font_size(
     has_bold: bool = False,
 ) -> int:
     return _choose_fitting_font_size(
-        plain_text, box_cx, box_cy, (32, 26, 22, 18, 16, 14), has_bold=has_bold
+        plain_text, box_cx, box_cy, (32, 28, 26, 22, 18, 16, 14), has_bold=has_bold
     )
 
 
@@ -650,7 +650,7 @@ def _choose_answer_layout(answers: list[dict]) -> list[tuple[int, int, int, int]
                 (2750000, 4320000, 3700000, 1150000),
                 (2750000, 5540000, 3700000, 1150000),
             ]
-        if max_len > 26:
+        if max_len > 14:
             return [
                 (2500000, 3289275, 4200000, 1080318),
                 (2500000, 4379530, 4200000, 1080318),
@@ -659,7 +659,7 @@ def _choose_answer_layout(answers: list[dict]) -> list[tuple[int, int, int, int]
         return LAYOUT_3_VERTICAL
     max_len = max((len(a["plain_text"]) for a in answers), default=0)
     has_img = any(a["image_url"] for a in answers)
-    if max_len > 22 or has_img:
+    if max_len > 18 or has_img:
         return LAYOUT_4_WIDE[:count]
     return LAYOUT_4_COMPACT[:count]
 
@@ -1056,7 +1056,7 @@ def build_presentation(
             text_top = max(board_y + 260000, safe_badge_top)
             img_bottom = min(board_bottom - 220000, min_answer_y - 120000)
             avail_h = max(900000, img_bottom - text_top)
-            max_text_cy = max(480000, int(avail_h * 0.42))
+            max_text_cy = max(480000, int(avail_h * 0.56))
             q_font = _choose_question_font_size(
                 question["plain_text"], True, box_cx=text_cx, box_cy=max_text_cy, has_bold=q_has_bold
             )
@@ -1099,7 +1099,7 @@ def build_presentation(
                 next_id += 1
                 sp_tree.append(q_pic)
         else:
-            text_top = max(board_y + 350000, (badge_bottom + 40000) if badge_bottom else 0)
+            text_top = max(board_y + 320000, (badge_bottom + 30000) if badge_bottom else 0)
             text_bottom = min(board_bottom - 180000, min_answer_y - 100000)
             text_cy = max(600000, text_bottom - text_top)
             q_font = _choose_question_font_size(
@@ -1229,8 +1229,8 @@ def build_presentation(
                 sp_tree.append(a_pic)
 
             if ans["plain_text"]:
-                a_pad_x = int(bcx * 0.14)
-                a_pad_y = int(bcy * 0.14)
+                a_pad_x = int(bcx * 0.08)
+                a_pad_y = int(bcy * 0.08)
                 a_box_cx = bcx - 2 * a_pad_x
                 a_box_cy = bcy - 2 * a_pad_y
                 a_font = _choose_answer_font_size(
